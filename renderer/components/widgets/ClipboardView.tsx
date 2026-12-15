@@ -1,7 +1,7 @@
 import React, { useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { Check, ClipboardList, Copy, Trash2, X } from 'lucide-react'
-import { Tile, TileLabel, TILE, TILE_GAP } from '../ui/tile'
+import { AloneContext, FlatContext, Tile, TileLabel, TILE, TILE_GAP } from '../ui/tile'
 import { CHROME_X } from '../notch/NotchChassis'
 import { dragFile } from '../../hooks/useFiles'
 import type { ClipItem } from '../../hooks/useClipboard'
@@ -10,11 +10,15 @@ import type { ClipItem } from '../../hooks/useClipboard'
 const CLIP_WIDTH = 150
 /** The clear-all button at the row's end. */
 const CLEAR = 28
-const EMPTY_WIDTH = 260
+/** The notch is never narrower than this; a row shorter than it widens its cards to fill it. */
+const MIN_NOTCH = 320
+const EMPTY_WIDTH = MIN_NOTCH - CHROME_X
 
 export const CLIPBOARD_HEIGHT = TILE
+/** Each card's width: one alone stretches to the notch's padding instead of leaving a gap at the end. */
+const clipWidth = (count: number) => Math.max(CLIP_WIDTH, Math.floor((EMPTY_WIDTH - TILE_GAP - CLEAR - (count - 1) * TILE_GAP) / Math.max(1, count)))
 export const clipboardWidth = (count: number) =>
-  count === 0 ? CHROME_X + EMPTY_WIDTH : CHROME_X + count * CLIP_WIDTH + (count - 1) * TILE_GAP + TILE_GAP + CLEAR
+  count === 0 ? CHROME_X + EMPTY_WIDTH : CHROME_X + count * clipWidth(count) + (count - 1) * TILE_GAP + TILE_GAP + CLEAR
 
 const spring = { type: 'spring' as const, stiffness: 420, damping: 26 }
 
@@ -27,8 +31,9 @@ const ago = (at: number) => {
   return `${h} h ago`
 }
 
-const Clip: React.FC<{ item: ClipItem; accent: string; onCopy: () => Promise<boolean | undefined> | undefined; onRemove: () => void }> = ({
+const Clip: React.FC<{ item: ClipItem; width: number; accent: string; onCopy: () => Promise<boolean | undefined> | undefined; onRemove: () => void }> = ({
   item,
+  width,
   accent,
   onCopy,
   onRemove,
@@ -43,7 +48,7 @@ const Clip: React.FC<{ item: ClipItem; accent: string; onCopy: () => Promise<boo
 
   return (
     <div className="group relative">
-      <Tile width={CLIP_WIDTH} onClick={() => void copy()} label="Copy again">
+      <Tile width={width} onClick={() => void copy()} label="Copy again">
         <div
           className="flex h-full flex-col"
           draggable={item.kind === 'image' && Boolean(item.file)}
@@ -112,7 +117,9 @@ export const ClipboardView: React.FC<{
 }> = ({ items, accent, onCopy, onRemove, onClear }) => {
   if (!items.length)
     return (
-      <div className="flex h-full justify-center" onClick={(event) => event.stopPropagation()}>
+      // Alone, the card drops its frame and becomes the notch, as in the glance.
+      <AloneContext.Provider value={true}>
+      <div className="flex h-full" onClick={(event) => event.stopPropagation()}>
         <Tile width={EMPTY_WIDTH}>
           <div className="flex h-full flex-col justify-center gap-2">
             <ClipboardList size={18} strokeWidth={2} className="text-white/35" />
@@ -121,14 +128,16 @@ export const ClipboardView: React.FC<{
           </div>
         </Tile>
       </div>
+      </AloneContext.Provider>
     )
 
   return (
+    <FlatContext.Provider value={true}>
     <div className="flex h-full items-start" style={{ gap: TILE_GAP }} onClick={(event) => event.stopPropagation()}>
       <AnimatePresence initial={false}>
         {items.map((item) => (
           <motion.div key={item.id} layout initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.9 }} transition={spring}>
-            <Clip item={item} accent={accent} onCopy={() => onCopy(item.id)} onRemove={() => onRemove(item.id)} />
+            <Clip item={item} width={clipWidth(items.length)} accent={accent} onCopy={() => onCopy(item.id)} onRemove={() => onRemove(item.id)} />
           </motion.div>
         ))}
       </AnimatePresence>
@@ -143,5 +152,6 @@ export const ClipboardView: React.FC<{
         <Trash2 size={12} strokeWidth={2.2} />
       </motion.button>
     </div>
+    </FlatContext.Provider>
   )
 }

@@ -29,6 +29,8 @@ export interface Controls {
 
 const SCRIPT = `
 $ErrorActionPreference = 'SilentlyContinue'
+# Names (devices) in any language: PowerShell writes the OEM code page otherwise.
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -96,12 +98,16 @@ function Outputs {
   })
 }
 $script:outputs = $null
+$script:brightness = $null
+function Brightness {
+  $script:brightness = $null
+  try { $b = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness | Select-Object -First 1; if ($b) { $script:brightness = [int]$b.CurrentBrightness } } catch {}
+}
 function State {
-  $s = @{ volume = $null; muted = $null; micMuted = $null; outputId = $null; brightness = $null }
+  $s = @{ volume = $null; muted = $null; micMuted = $null; outputId = $null; brightness = $script:brightness }
   try { $s.volume = [math]::Round([DnAudio]::GetVolume(), 3); $s.muted = [DnAudio]::GetMute(0) } catch {}
   try { $s.micMuted = [DnAudio]::GetMute(1) } catch {}
   try { $s.outputId = ([DnAudio]::DefaultId(0)).ToLower() } catch {}
-  try { $b = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness | Select-Object -First 1; if ($b) { $s.brightness = [int]$b.CurrentBrightness } } catch {}
   if ($null -eq $script:outputs) { $script:outputs = Outputs }
   $s.outputs = $script:outputs
   [Console]::Out.WriteLine(($s | ConvertTo-Json -Compress -Depth 4)); [Console]::Out.Flush()
@@ -116,8 +122,11 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
       'output' { [DnAudio]::SetDefault($p[1]) }
       'brightness' {
         $m = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods | Select-Object -First 1
-        if ($m) { Invoke-CimMethod -InputObject $m -MethodName WmiSetBrightness -Arguments @{ Timeout = [uint32]0; Brightness = [byte][int]$p[1] } | Out-Null }
+        if ($m) { Invoke-CimMethod -InputObject $m -MethodName WmiSetBrightness -Arguments @{ Timeout = [uint32]0; Brightness = [byte][int]$p[1] } | Out-Null; $script:brightness = [int]$p[1] }
       }
+      # The screen's brightness is a slow WMI query: read only when the view opens,
+      # not after every volume step (that made the volume slider lag).
+      'state' { Brightness }
       'devices' { $script:outputs = Outputs }
     }
   } catch {}

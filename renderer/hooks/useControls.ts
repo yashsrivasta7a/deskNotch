@@ -13,23 +13,57 @@ export interface Controls {
 type Key = 'volume' | 'mute' | 'micMuted' | 'output' | 'brightness'
 
 /**
+ * The last state read, kept across openings (and launches): the view opens on
+ * it at once, at its full size, while a fresh reading comes in behind. It
+ * used to start empty each time, so the notch first sized itself for a
+ * "Reading…" card, then jumped to the full row once the reading came back.
+ */
+const KEY = 'desknotch:controls'
+let remembered: Controls | null = (() => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(KEY) ?? 'null')
+    return saved && typeof saved === 'object' && Array.isArray(saved.outputs) ? (saved as Controls) : null
+  } catch {
+    return null
+  }
+})()
+const remember = (state: Controls | null) => {
+  if (!state || state.volume === null) return
+  remembered = state
+  try {
+    localStorage.setItem(KEY, JSON.stringify(state))
+  } catch {}
+}
+
+/** What the view will show when it opens, for sizing the notch before it mounts. */
+export const lastControls = () => remembered
+
+/**
  * Volume, mute, output, microphone and brightness. Read when the view opens
  * (the main process starts its helper only then); a change shows at once and
  * is sent on, at most every 80ms while a slider is dragged.
  */
 export function useControls() {
-  const [state, setState] = useState<Controls | null>(null)
+  const [state, setState] = useState<Controls | null>(remembered)
   const [loading, setLoading] = useState(true)
   const pending = useRef<Partial<Record<Key, unknown>>>({})
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
   useEffect(() => {
     let alive = true
+    // A reading never replaces what a moving slider says, nor a good state with an empty one.
+    const take = (s: Controls | null | undefined) => {
+      if (!alive || !s || s.volume === null || Object.keys(pending.current).length) return
+      setState((prev) => ({ ...s, outputs: s.outputs.length || !prev ? s.outputs : prev.outputs }))
+    }
     void window.bridge
       ?.invoke<Controls | null>('controls:get')
-      .then((s) => alive && setState(s))
+      .then((s) => {
+        if (s && s.volume !== null) take(s)
+        else if (alive && !remembered) setState(s ?? null)
+      })
       .then(() => window.bridge?.invoke<Controls | null>('controls:devices'))
-      .then((s) => alive && s && setState(s))
+      .then(take)
       .catch(() => {})
       .finally(() => alive && setLoading(false))
     return () => {
@@ -68,6 +102,8 @@ export function useControls() {
       }, 80)
     }
   }
+
+  useEffect(() => remember(state), [state])
 
   return { state, loading, set }
 }

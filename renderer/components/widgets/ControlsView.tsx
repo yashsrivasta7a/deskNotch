@@ -1,7 +1,7 @@
 import React, { useRef, useState } from 'react'
 import { motion } from 'motion/react'
 import { Check, Headphones, Mic, MicOff, SlidersHorizontal, Sun, Volume1, Volume2, VolumeX } from 'lucide-react'
-import { Tile, TileLabel, TILE, TILE_GAP } from '../ui/tile'
+import { AloneContext, FlatContext, Tile, TileLabel, TILE, TILE_GAP } from '../ui/tile'
 import { CHROME_X } from '../notch/NotchChassis'
 import type { Controls } from '../../hooks/useControls'
 
@@ -9,7 +9,8 @@ const SOUND_WIDTH = 210
 const OUTPUT_WIDTH = 210
 const MIC_WIDTH = 112
 const LIGHT_WIDTH = 170
-const EMPTY_WIDTH = 260
+/** The notch's narrowest content: one card alone fills it, padded like every view. */
+const EMPTY_WIDTH = 320 - CHROME_X
 
 export const CONTROLS_HEIGHT = TILE
 
@@ -119,7 +120,10 @@ export const ControlsView: React.FC<{
 }> = ({ state, loading, accent, onSet }) => {
   if (!state || state.volume === null)
     return (
-      <div className="flex h-full justify-center" onClick={(event) => event.stopPropagation()}>
+      // Alone, the card drops its frame and becomes the notch, as in the glance:
+      // a framed card floating in the middle sat off the notch's padding.
+      <AloneContext.Provider value={true}>
+      <div className="flex h-full" onClick={(event) => event.stopPropagation()}>
         <Tile width={EMPTY_WIDTH}>
           <div className="flex h-full flex-col justify-center gap-2">
             <SlidersHorizontal size={18} strokeWidth={2} className="text-white/35" />
@@ -128,6 +132,7 @@ export const ControlsView: React.FC<{
           </div>
         </Tile>
       </div>
+      </AloneContext.Provider>
     )
 
   const volume = state.volume
@@ -135,6 +140,7 @@ export const ControlsView: React.FC<{
   const VolumeIcon = muted || volume === 0 ? VolumeX : volume < 0.5 ? Volume1 : Volume2
 
   return (
+    <FlatContext.Provider value={true}>
     <div className="flex h-full items-start" style={{ gap: TILE_GAP }} onClick={(event) => event.stopPropagation()}>
       <Tile width={SOUND_WIDTH}>
         <div className="flex h-full flex-col justify-between">
@@ -222,5 +228,6 @@ export const ControlsView: React.FC<{
         </Tile>
       )}
     </div>
+    </FlatContext.Provider>
   )
 }

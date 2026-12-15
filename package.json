@@ -15,6 +15,7 @@
     "dev:norestart": "node scripts/patch-nextron.cjs && set NEXTRON_NO_RESTART=1 && nextron --startup-delay 20000",
     "build": "nextron build",
     "clean:port": "npx --yes kill-port 8888",
+    "test": "node --experimental-strip-types --disable-warning=ExperimentalWarning --test test/*.test.ts",
     "postinstall": "electron-builder install-app-deps"
   },
   "dependencies": {

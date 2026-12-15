@@ -18,7 +18,7 @@ import { DownloadView, DOWNLOAD_HEIGHT, DOWNLOAD_WIDTH } from '../components/wid
 import { ClipboardView, CLIPBOARD_HEIGHT, clipboardWidth } from '../components/widgets/ClipboardView'
 import { ControlsView, CONTROLS_HEIGHT, controlsWidth } from '../components/widgets/ControlsView'
 import { useClipboard } from '../hooks/useClipboard'
-import { useControls } from '../hooks/useControls'
+import { lastControls, useControls } from '../hooks/useControls'
 import { useFeeds } from '../hooks/useFeeds'
 import { useReminders, type Reminder } from '../hooks/useReminders'
 import type { FileItem } from '../hooks/useFiles'
@@ -100,7 +100,7 @@ export default function HomePage() {
   const focusLog = useFocusLog()
   const clipboard = useClipboard()
   const feeds = useFeeds()
-  const [controlsSize, setControlsSize] = useState(controlsWidth(null))
+  const [controlsSize, setControlsSize] = useState(() => controlsWidth(lastControls()))
   const [settingsSection, setSettingsSection] = useState<'extras' | undefined>(undefined)
   const [view, setView] = useState('glance')
   // A file dragged over the notch from outside: open Files, where the shelf is
@@ -387,6 +387,30 @@ export default function HomePage() {
   // Tabs taken off the dock. On a hidden one, move to the first still shown;
   // with none shown, the notch simply opens on the glance.
   const shownViews = VIEWS.filter((v) => !(settings.hiddenViews ?? []).includes(v.id))
+
+  // Left and right arrows step through the tabs while the notch is open and
+  // has the keyboard (opened with the shortcut, or clicked into). Not while a
+  // field, a slider or the seek bar has focus: those keys are theirs.
+  const tabKeys = useRef({ views: shownViews, view })
+  tabKeys.current = { views: shownViews, view }
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !notchOpen.current) return
+      const target = event.target as HTMLElement | null
+      if (target?.closest('input, textarea, select, [contenteditable="true"], [role="slider"]')) return
+      const { views, view: current } = tabKeys.current
+      if (!views.length) return
+      const at = views.findIndex((v) => v.id === current)
+      const step = event.key === 'ArrowRight' ? 1 : -1
+      // From a view that is not a tab (Settings, a peek), start at the ends.
+      const next = at < 0 ? (step > 0 ? 0 : views.length - 1) : (at + step + views.length) % views.length
+      event.preventDefault()
+      setView(views[next].id)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
   useEffect(() => {
     if (VIEWS.some((v) => v.id === view) && !shownViews.some((v) => v.id === view)) setView(shownViews[0]?.id ?? 'glance')
   }, [settings.hiddenViews, view])
