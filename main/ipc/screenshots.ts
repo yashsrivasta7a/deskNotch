@@ -20,6 +20,11 @@ const folders = () =>
 
 const watchers: fs.FSWatcher[] = []
 const seen = new Set<string>()
+/** The newest few hundred names are enough to tell a capture seen once from a new one. */
+const see = (file: string) => {
+  seen.add(file)
+  if (seen.size > 500) seen.delete(seen.values().next().value!)
+}
 
 /** Waits until the file stops growing: the tool writes it in more than one go. */
 const settled = async (file: string) => {
@@ -60,7 +65,7 @@ ipcMain.handle('screenshot:rename', async (_event, file: unknown, name: unknown)
   // A change of case only is the same file to Windows, not a clash.
   if (target.toLowerCase() !== resolved.toLowerCase() && fs.existsSync(target)) return null
   // The watcher sees the new name as a new file; it is not a new capture.
-  seen.add(target)
+  see(target)
   try {
     await fs.promises.rename(resolved, target)
     return target
@@ -77,7 +82,7 @@ export function startScreenshotWatch() {
           if (!name || !IMAGE.test(name)) return
           const file = path.join(dir, name.toString())
           if (seen.has(file)) return
-          seen.add(file)
+          see(file)
           // Only new captures: a rename or touch of an old file is not one.
           const born = await fs.promises.stat(file).then((s) => s.birthtimeMs, () => 0)
           if (Date.now() - born > 10_000 || !(await settled(file))) return

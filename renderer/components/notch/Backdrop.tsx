@@ -5,8 +5,10 @@ import React, { useEffect, useRef, useState } from 'react'
  * screen behind, blurred. Used by the notch, the tabs dock and the apps tray,
  * so they read as one material. The window is excluded from capture (see
  * `glass:protect` in main/ipc/system.ts), so the capture shows what is
- * underneath. One capture at 15 fps is shared by every surface, and runs
- * while this style is on.
+ * underneath. One capture is shared by every surface, and runs while this
+ * style is on. It is taken at a third of the screen's size and 10 fps: under
+ * a 16px blur nobody can tell, and it costs a fraction of full size at 15.
+ * It pauses while the notch is hidden (a fullscreen app in front).
  *
  * Each layer is sized to the whole display and shifted by its surface's own
  * position, so every surface acts as a window onto the right part of the
@@ -29,14 +31,31 @@ const acquire = () => {
       shared = await navigator.mediaDevices.getUserMedia({
         audio: false,
         // Chromium's desktop-capture constraints, which Electron accepts.
-        video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: id, maxFrameRate: 15 } } as unknown as MediaTrackConstraints,
+        video: {
+          mandatory: {
+            chromeMediaSource: 'desktop',
+            chromeMediaSourceId: id,
+            maxFrameRate: 10,
+            maxWidth: Math.round((window.screen.width * window.devicePixelRatio) / 3),
+            maxHeight: Math.round((window.screen.height * window.devicePixelRatio) / 3),
+          },
+        } as unknown as MediaTrackConstraints,
       })
+      pauseWhileHidden()
       return shared
     } catch {
       return null
     }
   })()
   return pending
+}
+
+/** A hidden window has nothing to show through: stop taking frames until it is back. */
+const onVisibility = () => shared?.getVideoTracks().forEach((t) => (t.enabled = document.visibilityState === 'visible'))
+const pauseWhileHidden = () => {
+  document.removeEventListener('visibilitychange', onVisibility)
+  document.addEventListener('visibilitychange', onVisibility)
+  onVisibility()
 }
 
 const release = () => {
@@ -46,6 +65,7 @@ const release = () => {
   const stream = shared
   pending = null
   shared = null
+  document.removeEventListener('visibilitychange', onVisibility)
   stream?.getTracks().forEach((t) => t.stop())
 }
 
@@ -74,15 +94,25 @@ export const Backdrop: React.FC<{ kind: 'glass'; host: React.RefObject<HTMLEleme
   // Keep the layer aligned with the surface's place on screen while it
   // animates. Small surfaces (the closed bar, the dock) blur less, so what is
   // behind them stays recognisable instead of smearing into one colour.
+  // It follows frame by frame only while the surface moves or resizes, then
+  // rests, rather than waking 60 times a second all day.
   useEffect(() => {
     let frame = 0
+    let still = 0
     let small: boolean | null = null
+    let last = ''
     const follow = () => {
+      frame = 0
       const box = host.current?.getBoundingClientRect()
       if (box && layer.current) {
-        layer.current.style.transform = `translate(${-box.left}px, ${-box.top}px)`
-        layer.current.style.width = `${window.screen.width}px`
-        layer.current.style.height = `${window.screen.height}px`
+        const key = `${box.left},${box.top},${box.width},${box.height}`
+        still = key === last ? still + 1 : 0
+        if (key !== last) {
+          last = key
+          layer.current.style.transform = `translate(${-box.left}px, ${-box.top}px)`
+          layer.current.style.width = `${window.screen.width}px`
+          layer.current.style.height = `${window.screen.height}px`
+        }
         const isSmall = Math.min(box.width, box.height) < 60
         if (isSmall !== small && video.current) {
           small = isSmall
@@ -91,10 +121,25 @@ export const Backdrop: React.FC<{ kind: 'glass'; host: React.RefObject<HTMLEleme
           video.current.style.filter = isSmall ? 'blur(8px) saturate(1.5) brightness(0.85)' : 'blur(16px) saturate(1.6) brightness(0.85)'
         }
       }
-      frame = requestAnimationFrame(follow)
+      // Half a second without a change: rest until something moves again.
+      if (still < 30) frame = requestAnimationFrame(follow)
+    }
+    const kick = () => {
+      still = 0
+      if (!frame) frame = requestAnimationFrame(follow)
     }
     follow()
-    return () => cancelAnimationFrame(frame)
+    const observer = new ResizeObserver(kick)
+    if (host.current) observer.observe(host.current)
+    window.addEventListener('resize', kick)
+    // A slow check as well, for a move that resizes nothing (the notch sliding along the top).
+    const slow = setInterval(kick, 1000)
+    return () => {
+      cancelAnimationFrame(frame)
+      observer.disconnect()
+      window.removeEventListener('resize', kick)
+      clearInterval(slow)
+    }
   }, [host])
 
   return (

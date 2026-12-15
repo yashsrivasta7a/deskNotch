@@ -73,7 +73,10 @@ async function cached(name: string, read: () => Promise<ProviderLimits | null>, 
     return value
   }
   if (value && 'error' in value && value.error === 'unavailable') blockedUntil.set(name, Date.now() + BACKOFF)
-  // A signed-out tool (null) drops out; any other failure keeps the last reading.
+  // A signed-out tool (null) drops out, and an expired sign-in says so: keeping
+  // the last numbers there showed old limits forever with no hint to sign in.
+  // A passing failure (offline, a busy server) keeps the last reading.
+  if (value && 'error' in value && value.error === 'expired') return value
   return value && previous ? previous.value : value
 }
 
