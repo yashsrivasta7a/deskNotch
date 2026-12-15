@@ -21,6 +21,7 @@
  */
 import { BrowserWindow, ipcMain } from 'electron'
 import { type ChildProcess, spawn } from 'child_process'
+import { UTF8 } from '../powershell'
 import { nameOf, warmNames } from './apps'
 
 export interface BluetoothDevice {
@@ -151,7 +152,7 @@ const start = () => {
   if (watcher) return
   // The app names are looked up in the Start menu's list; have it ready.
   warmNames()
-  watcher = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', SCRIPT(process.pid)], {
+  watcher = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', UTF8 + SCRIPT(process.pid)], {
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'ignore'],
   })

@@ -19,13 +19,19 @@ export interface FileItem {
 
 /** Icons by path, kept as images so a drag can use one without waiting. */
 const icons = new Map<string, NativeImage>()
+/** Kept to the newest few hundred: a Map remembers insertion order, so the oldest goes first. */
+const keepIcon = (file: string, image: NativeImage) => {
+  icons.delete(file)
+  icons.set(file, image)
+  if (icons.size > 300) icons.delete(icons.keys().next().value!)
+}
 
 const iconFor = async (file: string) => {
   const cached = icons.get(file)
   if (cached) return cached
   try {
     const image = await app.getFileIcon(file, { size: 'normal' })
-    icons.set(file, image)
+    keepIcon(file, image)
     return image
   } catch {
     return null
@@ -62,7 +68,7 @@ const describe = async (file: string): Promise<FileItem | null> => {
     const icon = await iconFor(file)
     const thumb = stat.isDirectory() ? null : await thumbFor(file)
     // Dragging a file out shows its thumbnail under the pointer, when it has one.
-    if (thumb) icons.set(file, thumb.resize({ width: 64 }))
+    if (thumb) keepIcon(file, thumb.resize({ width: 64 }))
     return {
       path: file,
       name: path.basename(file) || file,
