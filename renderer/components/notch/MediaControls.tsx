@@ -28,7 +28,7 @@ const ControlButton: React.FC<ControlButtonProps> = ({ label, solid, onClick, ch
     whileTap={{ scale: 0.92 }}
     transition={spring}
     className={`grid place-items-center rounded-full transition-colors ${
-      solid ? 'w-10 h-10 bg-white text-black hover:bg-white/90' : 'w-9 h-9 text-white/60 hover:text-white'
+      solid ? 'w-[34px] h-[34px] bg-white text-black hover:bg-white/90' : 'w-[30px] h-[30px] text-white/60 hover:text-white'
     } focus-visible:outline focus-visible:outline-1 focus-visible:outline-white/40`}
   >
     {children}
@@ -50,15 +50,15 @@ export const MediaControls: React.FC<MediaControlsProps> = ({
 }) => (
   <div className="flex items-center gap-0.5">
     <ControlButton label="Previous track" onClick={onPrevious}>
-      <SkipBack size={17} {...glyph} />
+      <SkipBack size={15} {...glyph} />
     </ControlButton>
 
     <ControlButton label={isPlaying ? 'Pause' : 'Play'} solid onClick={onPlayPause}>
-      {isPlaying ? <Pause size={19} {...glyph} /> : <Play size={19} {...glyph} />}
+      {isPlaying ? <Pause size={17} {...glyph} /> : <Play size={17} {...glyph} />}
     </ControlButton>
 
     <ControlButton label="Next track" onClick={onNext}>
-      <SkipForward size={17} {...glyph} />
+      <SkipForward size={15} {...glyph} />
     </ControlButton>
   </div>
 )

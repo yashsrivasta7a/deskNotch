@@ -78,17 +78,38 @@ const SeekBar: React.FC<{ media: NowPlaying; color: string }> = ({ media, color 
   const track = useRef<HTMLDivElement>(null)
   const [dragging, setDragging] = useState<number | null>(null)
   const [hovered, setHovered] = useState(false)
+  // Where the user sent the track, held until the player reports it (or gives
+  // up): otherwise the dot falls back to the old spot for a moment.
+  const [sent, setSent] = useState<{ seconds: number; at: number } | null>(null)
+
+  useEffect(() => {
+    if (sent && Math.abs(media.position - sent.seconds) < 3) setSent(null)
+  }, [media.position, media.positionAt, sent])
+  useEffect(() => {
+    if (!sent) return
+    const id = setTimeout(() => setSent(null), 2000)
+    return () => clearTimeout(id)
+  }, [sent])
+
+  const seek = (seconds: number) => {
+    const to = Math.max(0, Math.min(media.duration, seconds))
+    setSent({ seconds: to, at: Date.now() })
+    void window.bridge?.invoke('media:control', media.sourceAppId, 'seek', to)
+  }
 
   const at = (clientX: number) => {
     const box = track.current?.getBoundingClientRect()
     if (!box || !box.width) return 0
     return Math.min(1, Math.max(0, (clientX - box.left) / box.width))
   }
-  const shown = dragging ?? (media.duration ? position / media.duration : 0)
+  const heldAt = sent ? Math.min(media.duration, sent.seconds + (media.isPlaying ? (Date.now() - sent.at) / 1000 : 0)) : null
+  const shown = dragging ?? (media.duration ? (heldAt ?? position) / media.duration : 0)
+  // Both times as wide as the longest they can read, so the gaps either side match.
+  const timeWidth = { width: `${mmss(media.duration).length}ch` }
 
   return (
     <div className="flex items-center gap-2" onClick={(event) => event.stopPropagation()}>
-      <span className="w-[30px] shrink-0 text-[9.5px] font-semibold tabular-nums leading-none text-white/40">
+      <span style={timeWidth} className="shrink-0 text-[9.5px] font-semibold tabular-nums leading-none text-white/40">
         {mmss(shown * media.duration)}
       </span>
       <div
@@ -114,14 +135,14 @@ const SeekBar: React.FC<{ media: NowPlaying; color: string }> = ({ media, color 
           if (dragging === null) return
           const fraction = at(event.clientX)
           setDragging(null)
-          void window.bridge?.invoke('media:control', media.sourceAppId, 'seek', fraction * media.duration)
+          seek(fraction * media.duration)
         }}
         onPointerCancel={() => setDragging(null)}
         onKeyDown={(event) => {
           if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
           event.preventDefault()
           const step = event.key === 'ArrowLeft' ? -5 : 5
-          void window.bridge?.invoke('media:control', media.sourceAppId, 'seek', Math.max(0, Math.min(media.duration, position + step)))
+          seek((heldAt ?? position) + step)
         }}
       >
         <div className="h-[3px] w-full overflow-hidden rounded-full bg-white/[0.12]">
@@ -135,7 +156,7 @@ const SeekBar: React.FC<{ media: NowPlaying; color: string }> = ({ media, color 
           transition={spring}
         />
       </div>
-      <span className="w-[30px] shrink-0 text-right text-[9.5px] font-semibold tabular-nums leading-none text-white/40">
+      <span style={timeWidth} className="shrink-0 text-right text-[9.5px] font-semibold tabular-nums leading-none text-white/40">
         {mmss(media.duration)}
       </span>
     </div>
@@ -184,10 +205,10 @@ export const MediaTile: React.FC<{ media: NowPlaying; tint: string }> = ({ media
         </div>
       </motion.button>
 
-      <div className="flex min-w-0 flex-1 flex-col justify-between py-0.5">
+      <div className="flex min-w-0 flex-1 flex-col">
         <div className="min-w-0">
           {/* Where it is playing, and that it is: the source, with the bars. */}
-          <div className="mb-1.5 flex items-center gap-1.5">
+          <div className="mb-1 flex items-center gap-1.5">
             <Bars playing={media.isPlaying} color={`rgb(${tint})`} />
             {others ? (
               <button
@@ -212,15 +233,18 @@ export const MediaTile: React.FC<{ media: NowPlaying; tint: string }> = ({ media
           </ScrollingText>
           <span className="mt-0.5 block truncate text-[13px] leading-tight text-white/50">{media.artist}</span>
         </div>
-        {media.duration > 0 && <SeekBar media={media} color={`rgb(${tint})`} />}
-        {/* Left, in line with the words; the buttons' own padding is pulled back so the first icon lines up. */}
-        <div className="-ml-2 -my-1 flex justify-start">
-          <MediaControls
-            isPlaying={media.isPlaying}
-            onPrevious={() => control('previous')}
-            onPlayPause={() => control('play-pause')}
-            onNext={() => control('next')}
-          />
+        {/* The bar and the buttons sit together at the foot, with room between them. */}
+        <div className="mt-auto">
+          {media.duration > 0 && <SeekBar media={media} color={`rgb(${tint})`} />}
+          {/* Left, in line with the words; the buttons' own padding is pulled back so the first icon lines up. */}
+          <div className="mt-1.5 -ml-[7px] flex justify-start">
+            <MediaControls
+              isPlaying={media.isPlaying}
+              onPrevious={() => control('previous')}
+              onPlayPause={() => control('play-pause')}
+              onNext={() => control('next')}
+            />
+          </div>
         </div>
       </div>
     </div>
