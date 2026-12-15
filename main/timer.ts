@@ -104,14 +104,6 @@ export function startTimer() {
     set({ deadline: Date.now() + ms, remainingMs: ms, durationMs: resuming ? state.durationMs : ms, finished: false })
     return state
   })
-  ipcMain.handle('timer:add', (_e, seconds: number) => {
-    const ms = Math.round(Number(seconds) * 1000)
-    if (!Number.isFinite(ms)) return state
-    const base = state.deadline ?? Date.now() + (state.finished ? 0 : state.remainingMs)
-    const deadline = base + ms
-    set({ deadline, remainingMs: Math.max(0, deadline - Date.now()), durationMs: state.durationMs + ms, finished: false })
-    return state
-  })
   ipcMain.handle('timer:stop', () => {
     if (state.deadline === null) return state
     set({ ...state, deadline: null, remainingMs: Math.max(0, state.deadline - Date.now()) })
