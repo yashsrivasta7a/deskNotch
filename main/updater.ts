@@ -12,6 +12,8 @@
  * electron-updater verify them too.
  */
 import { app, BrowserWindow, ipcMain, powerMonitor } from 'electron'
+import { flushStore } from './store'
+import { timerRunning } from './timer'
 // A namespace import, read both ways, because the two builds load this
 // CommonJS package differently and each broke on one form:
 // - packaged (real ES module import): its exports sit under `default`, and a
@@ -70,7 +72,10 @@ export function startUpdater() {
     clearInterval(away)
     away = setInterval(() => {
       if (powerMonitor.getSystemIdleTime() < AWAY_SECONDS) return
+      // A focus session running while the PC sits idle is still in use.
+      if (timerRunning()) return
       clearInterval(away)
+      flushStore()
       autoUpdater.quitAndInstall(true, true)
     }, 15_000)
   })
