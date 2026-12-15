@@ -204,6 +204,10 @@ const stopAll = () => {
 
 app.on('before-quit', stopAll)
 
+// Windows shutting down or signing out does not quit the app the usual way, so
+// before-quit never comes: save what the last moment's debounce still holds.
+app.on('browser-window-created', (_event, window) => window.on('session-end', flushStore))
+
 app.on('window-all-closed', () => {
   stopAll()
   stopSmtc()

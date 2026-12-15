@@ -14,6 +14,7 @@
  */
 import { ipcMain } from 'electron'
 import { type ChildProcess, spawn } from 'child_process'
+import { UTF8 } from '../powershell'
 import os from 'os'
 
 export interface Usage {
@@ -64,7 +65,7 @@ const stop = () => {
 
 const start = () => {
   if (sampler) return
-  sampler = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', SCRIPT(process.pid)], {
+  sampler = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', UTF8 + SCRIPT(process.pid)], {
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'ignore'],
   })

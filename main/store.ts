@@ -42,6 +42,8 @@ const welcomeTasks = () =>
   }))
 
 let cache: StoreShape | null = null
+/** The main file could not be read at launch: it must not be copied over the good backup. */
+let mainBroken = false
 
 const file = () => path.join(app.getPath('userData'), 'desknotch-store.json')
 const backup = () => `${file()}.bak`
@@ -59,6 +61,7 @@ export const readStore = (): StoreShape => {
     try {
       // Corrupt (a crash mid-write, a full disk): the last good copy, if there is one.
       loaded = parse(backup())
+      mainBroken = !missing
       console.warn('[store] main file unreadable, restored from backup')
     } catch {
       // Nothing to restore: start clean rather than failing to launch. Only a
@@ -86,10 +89,13 @@ const flush = () => {
   const temp = `${target}.tmp`
   try {
     fs.writeFileSync(temp, JSON.stringify(cache), 'utf8')
-    try {
-      fs.copyFileSync(target, backup())
-    } catch {}
+    if (!mainBroken) {
+      try {
+        fs.copyFileSync(target, backup())
+      } catch {}
+    }
     fs.renameSync(temp, target)
+    mainBroken = false
   } catch (error) {
     console.error('[store] write failed:', error)
   }

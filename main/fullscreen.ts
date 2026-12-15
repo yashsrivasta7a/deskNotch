@@ -1,5 +1,6 @@
 import { BrowserWindow, screen } from 'electron'
 import { spawn, ChildProcess } from 'child_process'
+import { UTF8 } from './powershell'
 import { readStore } from './store'
 import { notchWindows } from './display'
 import { win32, type Foreground } from './native'
@@ -7,6 +8,10 @@ import { win32, type Foreground } from './native'
 let watcherProcess: ChildProcess | null = null
 /** The in-process poll, when koffi loaded: no PowerShell at all. */
 let watcherTimer: ReturnType<typeof setInterval> | null = null
+/** The PowerShell fallback comes back if it dies, waiting longer each time. */
+let restartDelay = 2000
+let restartTimer: ReturnType<typeof setTimeout> | undefined
+let watching = false
 let lastRawResult = ''
 /** Per notch window id: whether it is tucked up out of a browser's way. */
 const tucked = new Map<number, boolean>()
@@ -164,6 +169,7 @@ export function startFullscreenWatch() {
   if (process.platform !== 'win32') return
 
   if (watcherProcess || watcherTimer) return
+  watching = true
 
   const native = win32()
   if (native) {
@@ -185,7 +191,7 @@ export function startFullscreenWatch() {
   }
 
   try {
-    watcherProcess = spawn('powershell', ['-NoProfile', '-NonInteractive', '-Command', SCRIPT(process.pid)], {
+    watcherProcess = spawn('powershell', ['-NoProfile', '-NonInteractive', '-Command', UTF8 + SCRIPT(process.pid)], {
       windowsHide: true,
     })
 
@@ -206,8 +212,18 @@ export function startFullscreenWatch() {
       console.error('[fullscreen] watcher error:', err)
     })
 
-    watcherProcess.on('exit', () => {
+    const child = watcherProcess
+    child.stdout?.once('data', () => {
+      restartDelay = 2000
+    })
+    child.on('exit', () => {
+      if (watcherProcess !== child) return
       watcherProcess = null
+      // It used to stay dead, and hiding over full-screen apps stopped until the next launch.
+      if (!watching) return
+      clearTimeout(restartTimer)
+      restartTimer = setTimeout(() => watching && startFullscreenWatch(), restartDelay)
+      restartDelay = Math.min(restartDelay * 2, 60_000)
     })
   } catch (err) {
     console.error('[fullscreen] failed to start watcher:', err)
@@ -215,6 +231,8 @@ export function startFullscreenWatch() {
 }
 
 export function stopFullscreenWatch() {
+  watching = false
+  clearTimeout(restartTimer)
   if (watcherTimer) {
     clearInterval(watcherTimer)
     watcherTimer = null

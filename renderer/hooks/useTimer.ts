@@ -8,7 +8,6 @@ export interface Timer {
   isRunning: boolean
   finished: boolean
   start: (seconds: number) => void
-  add: (seconds: number) => void
   stop: () => void
   reset: () => void
 }
@@ -79,7 +78,6 @@ export function useTimer(): Timer {
     start: (seconds) => {
       if (seconds > 0) call('timer:start', seconds)
     },
-    add: (seconds) => call('timer:add', seconds),
     stop: () => call('timer:stop'),
     reset: () => call('timer:reset'),
   }
