@@ -14,6 +14,8 @@ import { checkAndApplyFullscreenState, isTucked, stopFullscreenWatch } from './f
 import { loadNative } from './native'
 import { flushStore } from './store'
 import { startTimer, stopTimer } from './timer'
+import { startReminders, stopReminders } from './reminders'
+import { stopBatteryIpc } from './ipc/battery'
 
 const isProd = process.env.NODE_ENV === 'production'
 
@@ -61,6 +63,13 @@ const createNotchWindow = (bounds: Rect) => {
   window.setVisibleOnAllWorkspaces(true)
 
   window.setIgnoreMouseEvents(true, { forward: true })
+
+  // The notch is the app's own page and nothing else: links open in the
+  // browser (files:/app: handlers), never inside the strip.
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  window.webContents.on('will-navigate', (event, url) => {
+    if (!url.startsWith('app://') && !url.startsWith('http://localhost')) event.preventDefault()
+  })
 
   // A notch made later (a display plugged in) honours Hide in screenshots too.
   applyContentProtection()
@@ -171,6 +180,7 @@ app.whenReady().then(async () => {
   await loadNative()
   registerIpc()
   startTimer()
+  startReminders()
   startUpdater()
   startSmtc()
   startScreenshotWatch()
@@ -185,6 +195,8 @@ const stopAll = () => {
   stopped = true
   flushStore()
   stopTimer()
+  stopReminders()
+  stopBatteryIpc()
 }
 
 app.on('before-quit', stopAll)

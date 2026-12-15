@@ -9,9 +9,8 @@
  *   Task Manager shows: the busiest engine type (3D, video decode…), since one
  *   adapter has several and they add past 100.
  *
- * ponytail: the counter path is the English name, which is what Windows
- * exposes; on a Windows in another language it does not resolve, and GPU reads
- * as unavailable while CPU and memory still work.
+ * The engine loads come from a WMI class whose name is not translated, so
+ * the GPU reading works on Windows in any language.
  */
 import { ipcMain } from 'electron'
 import { type ChildProcess, spawn } from 'child_process'
@@ -25,16 +24,27 @@ export interface Usage {
   gpu: number | null
 }
 
-/** Each Get-Counter takes about a second; the pause keeps it to a reading every ~2 s. */
+/**
+ * The GPU engines' load, from the performance counters' WMI class, whose
+ * name is the same in every Windows language (the counter path that
+ * Get-Counter takes is translated, so it failed on Arabic or French Windows).
+ * Get-Counter stays as the fallback for a machine without that class. The
+ * pause keeps it to a reading every ~1.5 s.
+ */
 const SCRIPT = (parent: number) => `
 while ($true) {
   if (-not (Get-Process -Id ${parent} -ErrorAction SilentlyContinue)) { exit }
-  $s = Get-Counter '\\GPU Engine(*)\\Utilization Percentage' -ErrorAction SilentlyContinue
   $byType = @{}
-  foreach ($c in $s.CounterSamples) { if ($c.Path -match 'engtype_(\\w+)') { $byType[$Matches[1]] += $c.CookedValue } }
+  $rows = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -Property Name, UtilizationPercentage -ErrorAction SilentlyContinue
+  if ($rows) {
+    foreach ($r in $rows) { if ($r.Name -match 'engtype_(\\w+)') { $byType[$Matches[1]] += [double]$r.UtilizationPercentage } }
+  } else {
+    $s = Get-Counter '\\GPU Engine(*)\\Utilization Percentage' -ErrorAction SilentlyContinue
+    foreach ($c in $s.CounterSamples) { if ($c.Path -match 'engtype_(\\w+)') { $byType[$Matches[1]] += $c.CookedValue } }
+  }
   $gpu = ($byType.Values | Measure-Object -Maximum).Maximum
-  [Console]::Out.WriteLine([math]::Round([double]$gpu, 1)); [Console]::Out.Flush()
-  Start-Sleep -Milliseconds 500
+  [Console]::Out.WriteLine([math]::Round([double]$gpu, 1).ToString([Globalization.CultureInfo]::InvariantCulture)); [Console]::Out.Flush()
+  Start-Sleep -Milliseconds 1000
 }`
 
 /** How long after the last ask the sampler is kept: the page polls every 2 s. */

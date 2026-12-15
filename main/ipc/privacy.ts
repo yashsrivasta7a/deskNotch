@@ -7,7 +7,8 @@
  *   LastUsedTimeStart/Stop, and a Stop of 0 means "still using it". The key's
  *   name is the app: a package family for Store apps, the exe's path (with #
  *   for \\) under NonPackaged for the rest.
- * - Wi-Fi: `netsh wlan show interfaces`, the network name and signal.
+ * - Wi-Fi: `netsh wlan show interfaces`, the network name and signal, read
+ *   by label in English and by the values' shape in any other language.
  * - Bluetooth: the paired devices whose "is connected" property is true, and
  *   the battery level of those that report one (headsets, mice, pens).
  *
@@ -55,11 +56,23 @@ function Live($device) {
     ForEach-Object { $_.PSChildName } | Select-Object -Unique) -join ';'
 }
 function Wifi {
-  $lines = netsh wlan show interfaces 2>$null
-  $s = ($lines | Select-String '^\\s+State\\s+:\\s+(.+)$' | Select-Object -First 1).Matches.Groups[1].Value
-  if ($s -ne 'connected') { return '' }
-  $ssid = ($lines | Select-String '^\\s+SSID\\s+:\\s+(.+)$' | Select-Object -First 1).Matches.Groups[1].Value
-  $sig = ($lines | Select-String '^\\s+Signal\\s+:\\s+(\\d+)%' | Select-Object -First 1).Matches.Groups[1].Value
+  $lines = @(netsh wlan show interfaces 2>$null)
+  $state = $lines | Select-String '^\\s+State\\s+:\\s+(.+)$' | Select-Object -First 1
+  if ($state) {
+    if ($state.Matches.Groups[1].Value.Trim() -ne 'connected') { return '' }
+    $ssid = ($lines | Select-String '^\\s+SSID\\s+:\\s+(.+)$' | Select-Object -First 1).Matches.Groups[1].Value
+    $sig = ($lines | Select-String '^\\s+Signal\\s+:\\s+(\\d+)%' | Select-Object -First 1).Matches.Groups[1].Value
+    return "$ssid|$sig"
+  }
+  # Windows in another language translates the labels (Arabic, French...),
+  # so read the values by their shape: the first MAC is the adapter, a second
+  # one (the access point's BSSID) appears only when connected, right after
+  # the network's name; the signal is the value ending in %.
+  $vals = @($lines | ForEach-Object { if ($_ -match '^\\s+\\S.*?\\s+:\\s(.*)$') { $Matches[1].Trim() } })
+  $macs = @(for ($i = 0; $i -lt $vals.Count; $i++) { if ($vals[$i] -match '^([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$') { $i } })
+  if ($macs.Count -lt 2 -or $macs[1] -lt 1) { return '' }
+  $ssid = $vals[$macs[1] - 1]
+  $sig = (($vals | Where-Object { $_ -match '^\\d+\\s?%$' } | Select-Object -First 1) -replace '[^0-9]', '')
   "$ssid|$sig"
 }
 function Bluetooth {
