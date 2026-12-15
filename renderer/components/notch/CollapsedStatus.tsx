@@ -1,6 +1,6 @@
 import React from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { BatteryCharging, BatteryLow, Bluetooth, Camera, Headphones, Hourglass, Mic, Wifi } from 'lucide-react'
+import { BatteryCharging, BatteryLow, Bluetooth, CalendarClock, Camera, Headphones, Hourglass, Mic, Wifi } from 'lucide-react'
 import { time12 } from '../../lib/time'
 import type { NowPlaying } from '../../hooks/useNowPlaying'
 import type { TaskStore } from '../../hooks/useTasks'
@@ -13,6 +13,8 @@ import type { BatteryState } from '../../hooks/useBattery'
 import { useNow } from '../../hooks/useNow'
 import { WARNING } from '../widgets/AiOrbs'
 import { formatScreenTime } from '../../hooks/useScreenTime'
+import type { FeedsState } from '../../hooks/useFeeds'
+import { degrees, describeWeather, whenIs } from '../../lib/weather'
 
 const spring = { type: 'spring' as const, stiffness: 380, damping: 32 }
 
@@ -58,8 +60,11 @@ interface CollapsedStatusProps {
   /** The companion, for its colour (the focus ring); not drawn in the bar. */
   avatar?: Avatar | null
   photo?: string | null
-  /** The right side: the time, the AI limits as rings, or ScreenWise's screen time. */
-  right: 'time' | 'ai' | 'screen'
+  /** The right side: the time, the AI limits as rings, ScreenWise's screen
+   *  time, the weather, or the next event. */
+  right: 'time' | 'ai' | 'screen' | 'weather' | 'event'
+  /** The weather and the next event, for right = 'weather' or 'event'. */
+  feeds?: FeedsState | null
   /** Today's screen time from ScreenWise, for right = 'screen'. */
   screenMs?: number | null
   limits: ProviderLimits[]
@@ -129,13 +134,17 @@ const Clock: React.FC = () => {
  * privacy dots at the very edge.
  */
 const Right: React.FC<{
-  right: 'time' | 'ai' | 'screen'
+  right: 'time' | 'ai' | 'screen' | 'weather' | 'event'
+  feeds?: FeedsState | null
   screenMs?: number | null
   timeOnLeft: boolean
   limits: ProviderLimits[]
   privacy: PrivacyState
   battery?: BatteryState
-}> = ({ right, screenMs, timeOnLeft, limits, privacy, battery }) => {
+}> = ({ right: wanted, feeds, screenMs, timeOnLeft, limits, privacy, battery }) => {
+  useNow()
+  // Not set up, or nothing coming: the clock stands in.
+  const right = (wanted === 'weather' && !feeds?.weather) || (wanted === 'event' && !feeds?.next) ? 'time' : wanted
   const ai = right === 'ai' ? windows(limits) : null
   const dots = [privacy.camera && CAMERA, privacy.mic && MIC].filter(Boolean) as string[]
   const low = Boolean(battery?.supported && !battery.charging && battery.level <= LOW_LEVEL)
@@ -144,6 +153,19 @@ const Right: React.FC<{
     <div className="ml-auto flex shrink-0 items-center gap-2">
       {right === 'time' ? (
         !timeOnLeft && <Clock />
+      ) : right === 'weather' && feeds?.weather ? (
+        ((Icon) => (
+          <span aria-label="Weather" className="flex items-center gap-1 whitespace-nowrap text-[10.5px] font-semibold leading-none tabular-nums text-white/75">
+            <Icon size={10} strokeWidth={2.2} className="block shrink-0 text-white/45" />
+            <span className="block">{degrees(feeds.weather)}</span>
+          </span>
+        ))(describeWeather(feeds.weather).Icon)
+      ) : right === 'event' && feeds?.next ? (
+        <span aria-label="Next event" className="flex items-center gap-1 whitespace-nowrap text-[10.5px] font-semibold leading-none text-white/75">
+          <CalendarClock size={10} strokeWidth={2.2} className="block shrink-0 text-white/45" />
+          <span className="block max-w-[110px] truncate">{feeds.next.title}</span>
+          <span className="block tabular-nums text-white/45">{whenIs(feeds.next)}</span>
+        </span>
       ) : right === 'screen' ? (
         screenMs != null && (
           <span aria-label="Screen time today" className="flex items-center gap-1 whitespace-nowrap text-[10.5px] font-semibold leading-none tabular-nums text-white/75">
@@ -217,7 +239,7 @@ const clock = (ms: number) => {
  * music (just the art and a pulse — the title was a status line nobody read),
  * then what is left to do.
  */
-const Status: React.FC<CollapsedStatusProps> = ({ nowPlaying, tasks, timer, avatar, right, screenMs, limits, privacy, battery }) => {
+const Status: React.FC<CollapsedStatusProps> = ({ nowPlaying, tasks, timer, avatar, right, feeds, screenMs, limits, privacy, battery }) => {
   const focusing = timer.isRunning
   const isPlaying = !focusing && Boolean(nowPlaying?.isPlaying)
   const idle = !focusing && !isPlaying
@@ -297,7 +319,7 @@ const Status: React.FC<CollapsedStatusProps> = ({ nowPlaying, tasks, timer, avat
         )}
       </AnimatePresence>
 
-      <Right right={right} screenMs={screenMs} timeOnLeft={idle} limits={limits} privacy={privacy} battery={battery} />
+      <Right right={right} feeds={feeds} screenMs={screenMs} timeOnLeft={idle} limits={limits} privacy={privacy} battery={battery} />
     </div>
   )
 }

@@ -1,19 +1,22 @@
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { Check, Maximize2, Plus } from 'lucide-react'
+import { CalendarClock, Check, ChevronsUpDown, Maximize2, Plus } from 'lucide-react'
 import { MediaControls } from '../notch/MediaControls'
 import { ScrollingText } from '../notch/ScrollingText'
 import { Tile, TileLabel } from '../ui/tile'
 import { QuickAdd } from './QuickAdd'
 import { useNow } from '../../hooks/useNow'
-import type { NowPlaying } from '../../hooks/useNowPlaying'
+import { useMediaSessions, type NowPlaying } from '../../hooks/useNowPlaying'
 import type { TaskStore } from '../../hooks/useTasks'
+import type { FeedsState } from '../../hooks/useFeeds'
+import { city, degrees, describeWeather, whenIs } from '../../lib/weather'
 
 const spring = { type: 'spring' as const, stiffness: 380, damping: 32 }
 
 export const MEDIA_WIDTH = 328
 export const TIME_WIDTH = 160
 export const TASK_WIDTH = 200
+export const TODAY_WIDTH = 184
 
 /** Now playing: the art fills the tile's height, the words and controls beside it.
  *  `tint` is the art's own colour, so the card glows with the cover. */
@@ -45,7 +48,113 @@ const Bars: React.FC<{ playing: boolean; color: string }> = ({ playing, color })
   </span>
 )
 
-export const MediaTile: React.FC<{ media: NowPlaying; tint: string }> = ({ media, tint }) => (
+const mmss = (seconds: number) => {
+  const s = Math.max(0, Math.floor(seconds))
+  const h = Math.floor(s / 3600)
+  const m = Math.floor((s % 3600) / 60)
+  const rest = String(s % 60).padStart(2, '0')
+  return h ? `${h}:${String(m).padStart(2, '0')}:${rest}` : `${m}:${rest}`
+}
+
+/** Where the track is now: players report their position now and then, so count on while it plays. */
+const usePosition = (media: NowPlaying) => {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!media.isPlaying) return
+    setNow(Date.now())
+    const id = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(id)
+  }, [media.isPlaying, media.positionAt])
+  const since = media.isPlaying && media.positionAt ? Math.max(0, now - media.positionAt) / 1000 : 0
+  return Math.min(media.duration, media.position + since)
+}
+
+/**
+ * The track's progress, and a way to move in it: press or drag anywhere on
+ * the line. Players that do not allow seeking simply stay where they are.
+ */
+const SeekBar: React.FC<{ media: NowPlaying; color: string }> = ({ media, color }) => {
+  const position = usePosition(media)
+  const track = useRef<HTMLDivElement>(null)
+  const [dragging, setDragging] = useState<number | null>(null)
+  const [hovered, setHovered] = useState(false)
+
+  const at = (clientX: number) => {
+    const box = track.current?.getBoundingClientRect()
+    if (!box || !box.width) return 0
+    return Math.min(1, Math.max(0, (clientX - box.left) / box.width))
+  }
+  const shown = dragging ?? (media.duration ? position / media.duration : 0)
+
+  return (
+    <div className="flex items-center gap-2" onClick={(event) => event.stopPropagation()}>
+      <span className="w-[30px] shrink-0 text-[9.5px] font-semibold tabular-nums leading-none text-white/40">
+        {mmss(shown * media.duration)}
+      </span>
+      <div
+        ref={track}
+        role="slider"
+        aria-label="Seek"
+        aria-valuemin={0}
+        aria-valuemax={Math.round(media.duration)}
+        aria-valuenow={Math.round(shown * media.duration)}
+        tabIndex={0}
+        className="relative flex h-3 flex-1 cursor-pointer items-center"
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
+        onPointerDown={(event) => {
+          event.stopPropagation()
+          event.currentTarget.setPointerCapture(event.pointerId)
+          setDragging(at(event.clientX))
+        }}
+        onPointerMove={(event) => {
+          if (dragging !== null) setDragging(at(event.clientX))
+        }}
+        onPointerUp={(event) => {
+          if (dragging === null) return
+          const fraction = at(event.clientX)
+          setDragging(null)
+          void window.bridge?.invoke('media:control', media.sourceAppId, 'seek', fraction * media.duration)
+        }}
+        onPointerCancel={() => setDragging(null)}
+        onKeyDown={(event) => {
+          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+          event.preventDefault()
+          const step = event.key === 'ArrowLeft' ? -5 : 5
+          void window.bridge?.invoke('media:control', media.sourceAppId, 'seek', Math.max(0, Math.min(media.duration, position + step)))
+        }}
+      >
+        <div className="h-[3px] w-full overflow-hidden rounded-full bg-white/[0.12]">
+          <div className="h-full rounded-full" style={{ width: `${shown * 100}%`, background: color }} />
+        </div>
+        <motion.span
+          className="absolute h-[9px] w-[9px] -translate-x-1/2 rounded-full bg-white shadow-[0_0_0_1px_rgba(0,0,0,0.25)]"
+          style={{ left: `${shown * 100}%` }}
+          initial={false}
+          animate={{ scale: hovered || dragging !== null ? 1 : 0, opacity: hovered || dragging !== null ? 1 : 0 }}
+          transition={spring}
+        />
+      </div>
+      <span className="w-[30px] shrink-0 text-right text-[9.5px] font-semibold tabular-nums leading-none text-white/40">
+        {mmss(media.duration)}
+      </span>
+    </div>
+  )
+}
+
+export const MediaTile: React.FC<{ media: NowPlaying; tint: string }> = ({ media, tint }) => {
+  const { sessions } = useMediaSessions()
+  // More than one player open: the source name picks which one the card follows.
+  const others = sessions.length > 1
+  const nextPlayer = () => {
+    const i = sessions.findIndex((s) => s.sourceAppId === media.sourceAppId)
+    const next = sessions[(i + 1) % sessions.length]
+    if (next) void window.bridge?.invoke('smtc:select', next.sourceAppId)
+  }
+  const control = (action: 'previous' | 'play-pause' | 'next') => void window.bridge?.invoke('media:control', media.sourceAppId, action)
+  const source = media.isPlaying ? playerName(media.sourceAppId) : `Paused · ${playerName(media.sourceAppId)}`
+
+  return (
   <Tile
     width={MEDIA_WIDTH}
     tinted
@@ -80,28 +189,44 @@ export const MediaTile: React.FC<{ media: NowPlaying; tint: string }> = ({ media
           {/* Where it is playing, and that it is: the source, with the bars. */}
           <div className="mb-1.5 flex items-center gap-1.5">
             <Bars playing={media.isPlaying} color={`rgb(${tint})`} />
-            <span className="truncate text-[9.5px] font-bold uppercase leading-none tracking-[0.12em] text-white/40">
-              {media.isPlaying ? playerName(media.sourceAppId) : `Paused · ${playerName(media.sourceAppId)}`}
-            </span>
+            {others ? (
+              <button
+                type="button"
+                title={`${sessions.length} players open. Switch player`}
+                aria-label="Switch player"
+                onClick={(event) => {
+                  event.stopPropagation()
+                  nextPlayer()
+                }}
+                className="flex min-w-0 items-center gap-1 text-white/40 transition-colors hover:text-white/80"
+              >
+                <span className="truncate text-[9.5px] font-bold uppercase leading-none tracking-[0.12em]">{source}</span>
+                <ChevronsUpDown size={10} strokeWidth={2.2} className="shrink-0" />
+              </button>
+            ) : (
+              <span className="truncate text-[9.5px] font-bold uppercase leading-none tracking-[0.12em] text-white/40">{source}</span>
+            )}
           </div>
           <ScrollingText className="text-[17px] font-semibold leading-tight tracking-[-0.01em] text-white">
             {media.title}
           </ScrollingText>
           <span className="mt-0.5 block truncate text-[13px] leading-tight text-white/50">{media.artist}</span>
         </div>
+        {media.duration > 0 && <SeekBar media={media} color={`rgb(${tint})`} />}
         {/* Left, in line with the words; the buttons' own padding is pulled back so the first icon lines up. */}
-        <div className="-ml-2 flex justify-start">
+        <div className="-ml-2 -my-1 flex justify-start">
           <MediaControls
             isPlaying={media.isPlaying}
-            onPrevious={() => void window.bridge?.invoke('media:key', 'previous')}
-            onPlayPause={() => void window.bridge?.invoke('media:key', 'play-pause')}
-            onNext={() => void window.bridge?.invoke('media:key', 'next')}
+            onPrevious={() => control('previous')}
+            onPlayPause={() => control('play-pause')}
+            onNext={() => control('next')}
           />
         </div>
       </div>
     </div>
   </Tile>
-)
+  )
+}
 
 const partOfDay = (now: Date) => {
   const hour = now.getHours()
@@ -123,6 +248,61 @@ export const TimeTile: React.FC = () => {
         <span className="mt-2 block text-[11.5px] font-medium leading-none text-white/50">
           {now.toLocaleDateString(undefined, { day: 'numeric', month: 'long' })}
         </span>
+      </div>
+    </Tile>
+  )
+}
+
+/**
+ * Today: the weather where you are and what is next on your calendar. Both
+ * are set up in Settings, Extras; until then the card says so.
+ */
+export const TodayTile: React.FC<{ feeds: FeedsState; calendarOn: boolean; onSetUp: () => void }> = ({ feeds, calendarOn, onSetUp }) => {
+  useNow()
+  const { weather, next } = feeds
+  const look = weather ? describeWeather(weather) : null
+
+  if (!weather && !next)
+    return (
+      <Tile width={TODAY_WIDTH} onClick={onSetUp} label="Set up weather and calendar">
+        <div className="flex h-full flex-col justify-center gap-2">
+          <TileLabel>Today</TileLabel>
+          <span className="text-[12px] leading-snug text-white/55">
+            {feeds.weatherError || feeds.calendarError ? "Couldn't load your weather or calendar." : 'Add your city and calendar to see them here.'}
+          </span>
+          <span className="text-[11px] font-medium text-white/40">Open settings</span>
+        </div>
+      </Tile>
+    )
+
+  return (
+    <Tile width={TODAY_WIDTH}>
+      <div className="flex h-full flex-col justify-between">
+        {weather && look ? (
+          <div>
+            <TileLabel>{city(weather)}</TileLabel>
+            <div className="mt-2 flex items-center gap-2">
+              <look.Icon size={20} strokeWidth={2} className="shrink-0 text-white/70" />
+              <span className="text-[28px] font-semibold leading-none tracking-[-0.04em] text-white tabular-nums">{degrees(weather)}</span>
+            </div>
+            <span className="mt-1.5 block text-[11px] font-medium leading-none text-white/45">{look.label}</span>
+          </div>
+        ) : (
+          <TileLabel>Today</TileLabel>
+        )}
+        {next ? (
+          <div className="min-w-0">
+            <div className="flex items-center gap-1 text-[10.5px] font-semibold leading-none text-white/45">
+              <CalendarClock size={10} strokeWidth={2.2} className="shrink-0" />
+              <span className="tabular-nums">{whenIs(next)}</span>
+            </div>
+            <span className="mt-1 block truncate text-[12.5px] font-medium leading-tight text-white/85" dir="auto" title={next.title}>
+              {next.title}
+            </span>
+          </div>
+        ) : calendarOn ? (
+          <span className="text-[11px] text-white/35">{feeds.calendarError ? "Couldn't load your calendar" : 'Nothing coming up'}</span>
+        ) : null}
       </div>
     </Tile>
   )

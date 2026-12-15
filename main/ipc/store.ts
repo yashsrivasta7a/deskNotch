@@ -5,6 +5,7 @@ import { syncNotchWindows } from '../display'
 import { checkAndApplyFullscreenState } from '../fullscreen'
 import { applyContentProtection } from './system'
 import { remindersChanged } from '../reminders'
+import { settingsChanged } from '../features'
 
 /** What a notch may read and save. The timer is the main process's own (timer.ts). */
 const KEYS = new Set<keyof StoreShape>(['todos', 'settings', 'photo', 'shelf', 'pins', 'focusLog', 'reminders', 'aiConsent'])
@@ -62,6 +63,7 @@ export function registerStoreIpc() {
       if (changed(was, now, WINDOW_KEYS)) syncNotchWindows()
       if (changed(was, now, WATCH_KEYS)) checkAndApplyFullscreenState()
       if (changed(was, now, PROTECT_KEYS)) applyContentProtection()
+      settingsChanged(was, now)
     }
     if (key === 'reminders') remindersChanged()
     return true

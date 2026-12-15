@@ -13,4 +13,5 @@ export const cardCount = (settings: Settings, aiCards: number) =>
   (settings.showTasks && !settings.showFocus ? 1 : 0) +
   (settings.showFocus ? 1 : 0) +
   (settings.showStatus ? 1 : 0) +
+  (settings.showToday ? 1 : 0) +
   (settings.showAiUsage ? aiCards : 0)

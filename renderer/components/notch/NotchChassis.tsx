@@ -170,6 +170,21 @@ export const NotchChassis: React.FC<NotchChassisProps> = ({
     return window.bridge?.on('notch:enter', () => setIsHovered(true))
   }, [])
 
+  // The keyboard shortcut (main/features/shortcut.ts): opens the notch and
+  // keeps it open, so it can be typed in, or closes it if it is open.
+  const openRef = useRef(isOpen)
+  openRef.current = isOpen
+  useEffect(() => {
+    return window.bridge?.on('notch:toggle', () => {
+      if (openRef.current) {
+        setIsPinned(false)
+        setIsHovered(false)
+      } else {
+        setIsPinned(true)
+      }
+    })
+  }, [])
+
   // Resolved after mount so server-rendered markup and the client agree.
   const [radius, setRadius] = useState({ closed: 11, open: 26 })
   useEffect(() => {

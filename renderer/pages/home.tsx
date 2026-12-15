@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import Head from 'next/head'
 import { AnimatePresence, motion } from 'motion/react'
-import { FolderOpen, LayoutGrid, ListTodo, Settings as Cog } from 'lucide-react'
+import { ClipboardList, FolderOpen, LayoutGrid, ListTodo, Settings as Cog, SlidersHorizontal } from 'lucide-react'
 import { NotchChassis, CHROME_X, CHROME_Y, PAD } from '../components/notch/NotchChassis'
 import { AmbientVideo } from '../components/notch/AmbientVideo'
 import { CollapsedStatus, type Moment } from '../components/notch/CollapsedStatus'
@@ -14,11 +14,17 @@ import { FileStrip, SHELF_HEIGHT, shelfWidth } from '../components/widgets/FileS
 import { CaptureView, CAPTURE_HEIGHT, CAPTURE_WIDTH } from '../components/widgets/CaptureView'
 import { DoneView, DONE_HEIGHT, DONE_WIDTH } from '../components/widgets/DoneView'
 import { ReminderView, REMINDER_HEIGHT, REMINDER_WIDTH } from '../components/widgets/ReminderView'
+import { DownloadView, DOWNLOAD_HEIGHT, DOWNLOAD_WIDTH } from '../components/widgets/DownloadView'
+import { ClipboardView, CLIPBOARD_HEIGHT, clipboardWidth } from '../components/widgets/ClipboardView'
+import { ControlsView, CONTROLS_HEIGHT, controlsWidth } from '../components/widgets/ControlsView'
+import { useClipboard } from '../hooks/useClipboard'
+import { useControls } from '../hooks/useControls'
+import { useFeeds } from '../hooks/useFeeds'
 import { useReminders, type Reminder } from '../hooks/useReminders'
 import type { FileItem } from '../hooks/useFiles'
 import { botAvatarPalette } from 'bot-avatars'
 import { CompanionTile, COMPANION_MODES, COMPANION_WIDTH, COMPANION_OPEN_WIDTH, COMPANION_REMINDER_WIDTH, COMPANION_TIME_WIDTH, type CompanionMode } from '../components/widgets/CompanionTile'
-import { MediaTile, TimeTile, TaskTile, MEDIA_WIDTH, TIME_WIDTH, TASK_WIDTH } from '../components/widgets/GlanceTiles'
+import { MediaTile, TimeTile, TaskTile, TodayTile, MEDIA_WIDTH, TIME_WIDTH, TASK_WIDTH, TODAY_WIDTH } from '../components/widgets/GlanceTiles'
 import { FocusTile, FOCUS_WIDTH } from '../components/widgets/FocusTile'
 import { StatusTile, STATUS_WIDTH, statusShown, type StatusPage } from '../components/widgets/StatusTile'
 import { AiOrbs, providerWidth, visibleLimits } from '../components/widgets/AiOrbs'
@@ -42,6 +48,8 @@ const VIEWS: ViewDefinition[] = [
   { id: 'glance', label: 'Home', icon: <LayoutGrid size={12} strokeWidth={2.2} /> },
   { id: 'desk', label: 'Focus & tasks', icon: <ListTodo size={12} strokeWidth={2.2} /> },
   { id: 'files', label: 'Files', icon: <FolderOpen size={12} strokeWidth={2.2} /> },
+  { id: 'clipboard', label: 'Clipboard', icon: <ClipboardList size={12} strokeWidth={2.2} /> },
+  { id: 'controls', label: 'Controls', icon: <SlidersHorizontal size={12} strokeWidth={2.2} /> },
 ]
 
 /** Each view sets the shell it needs; the notch springs between them. */
@@ -59,6 +67,18 @@ const GLANCE_HEIGHT = CHROME_Y + TILE
 
 /** The battery levels that each get a warning on the way down, lowest first. */
 const LOW_STEPS = [0.1, 0.2]
+
+/**
+ * The Controls view, mounted only while shown: the main process starts its
+ * helper when asked, so the controls cost nothing until they are opened.
+ * Tells the notch how wide it needs to be.
+ */
+const ControlsPane: React.FC<{ accent: string; onWidth: (width: number) => void }> = ({ accent, onWidth }) => {
+  const { state, loading, set } = useControls()
+  const width = controlsWidth(state)
+  useEffect(() => onWidth(width), [width])
+  return <ControlsView state={state} loading={loading} accent={accent} onSet={set} />
+}
 
 /** Calls `announce` with a name newly in `names` since the last change. */
 function useArrivals(names: string[], announce: (name: string) => void) {
@@ -78,6 +98,10 @@ export default function HomePage() {
   const tasks = useTasks()
   const reminders = useReminders()
   const focusLog = useFocusLog()
+  const clipboard = useClipboard()
+  const feeds = useFeeds()
+  const [controlsSize, setControlsSize] = useState(controlsWidth(null))
+  const [settingsSection, setSettingsSection] = useState<'extras' | undefined>(undefined)
   const [view, setView] = useState('glance')
   // A file dragged over the notch from outside: open Files, where the shelf is
   // waiting to take it.
@@ -144,6 +168,8 @@ export default function HomePage() {
   // focus session ending), so it opens on it by itself for a few seconds,
   // then folds away (hovering keeps it) and the view before it comes back.
   const [capture, setCapture] = useState<FileItem | null>(null)
+  const [download, setDownload] = useState<FileItem | null>(null)
+  const catchDownloads = useRef(true)
   const [holdOpen, setHoldOpen] = useState(false)
   const [closeKey, setCloseKey] = useState(0)
   const notchOpen = useRef(false)
@@ -174,6 +200,17 @@ export default function HomePage() {
       }),
     [],
   )
+  useEffect(
+    () =>
+      window.bridge?.on<string>('download:new', async (file) => {
+        if (!catchDownloads.current || notchOpen.current) return
+        const [item] = (await window.bridge?.invoke<FileItem[]>('files:describe', [file])) ?? []
+        if (!item) return
+        setDownload(item)
+        peek('download', 6000)
+      }),
+    [],
+  )
   const openChanged = (open: boolean) => {
     notchOpen.current = open
     // Folded away: the moment is over; the notch is itself again next time.
@@ -181,6 +218,8 @@ export default function HomePage() {
       if (beforePeek.current !== null) setView(beforePeek.current)
       beforePeek.current = null
       setCapture(null)
+      setDownload(null)
+      setSettingsSection(undefined)
     }
   }
 
@@ -343,6 +382,7 @@ export default function HomePage() {
   }, [settings])
 
   catchScreenshots.current = settings.catchScreenshots ?? true
+  catchDownloads.current = settings.catchDownloads ?? true
 
   // Tabs taken off the dock. On a hidden one, move to the first still shown;
   // with none shown, the notch simply opens on the glance.
@@ -408,9 +448,15 @@ export default function HomePage() {
   // nothing else at all, not even an AI reading.
   // The card is on by default, so on a first launch it must not push the AI
   // readings off a full glance: it yields when the cards would pass MAX_CARDS.
-  const otherCards = (showCompanion ? 1 : 0) + (media ? 1 : 0) + (settings.showFocus ? 1 : 0) + (settings.showStatus && (statusShown(privacy, battery) || statusPage === 'usage') ? 1 : 0)
+  const otherCards =
+    (showCompanion ? 1 : 0) +
+    (media ? 1 : 0) +
+    (settings.showFocus ? 1 : 0) +
+    (settings.showToday ? 1 : 0) +
+    (settings.showStatus && (statusShown(privacy, battery) || statusPage === 'usage') ? 1 : 0)
   const showTaskCard = settings.showTasks && !settings.showFocus && otherCards + shownLimits.length < MAX_CARDS
-  const showTime = !showCompanion && !media && !showTaskCard && !settings.showFocus && shownLimits.length === 0
+  const showToday = Boolean(settings.showToday)
+  const showTime = !showCompanion && !media && !showTaskCard && !settings.showFocus && !showToday && shownLimits.length === 0
   const showStatus = settings.showStatus && (statusShown(privacy, battery) || statusPage === 'usage')
 
   // Every card, in order, with its width — the notch is exactly as wide as
@@ -428,6 +474,7 @@ export default function HomePage() {
     media && MEDIA_WIDTH,
     showTime && TIME_WIDTH,
     showTaskCard && TASK_WIDTH,
+    showToday && TODAY_WIDTH,
     settings.showFocus && FOCUS_WIDTH,
     // The bar's edge readings, while the notch is open: only when there are any.
     showStatus && STATUS_WIDTH,
@@ -445,6 +492,12 @@ export default function HomePage() {
           ? { width: DESK_WIDTH, height: DESK_HEIGHT }
         : view === 'capture'
           ? { width: CAPTURE_WIDTH, height: CHROME_Y + CAPTURE_HEIGHT }
+        : view === 'download'
+          ? { width: DOWNLOAD_WIDTH, height: CHROME_Y + DOWNLOAD_HEIGHT }
+        : view === 'clipboard'
+          ? { width: Math.max(320, clipboardWidth(clipboard.items.length)), height: CHROME_Y + CLIPBOARD_HEIGHT }
+        : view === 'controls'
+          ? { width: Math.max(320, controlsSize), height: CHROME_Y + CONTROLS_HEIGHT }
           : view === 'done'
             ? { width: DONE_WIDTH, height: CHROME_Y + DONE_HEIGHT }
           : view === 'reminder'
@@ -488,14 +541,17 @@ export default function HomePage() {
             closeKey={closeKey}
             tucked={tucked}
             dockScale={DOCK_SCALE[settings.dockSize ?? 'default'] ?? 1}
-            rail={view === 'capture' || view === 'done' || view === 'reminder' ? undefined : 
+            rail={view === 'capture' || view === 'download' || view === 'done' || view === 'reminder' ? undefined : 
               <>
                 <ViewRail views={shownViews} active={view} onChange={setView} />
                 <RailButton
                   label="Settings"
                   active={view === 'settings'}
                   layoutId="rail-settings"
-                  onClick={() => setView((current) => (current === 'settings' ? 'glance' : 'settings'))}
+                  onClick={() => {
+                    setSettingsSection(undefined)
+                    setView((current) => (current === 'settings' ? 'glance' : 'settings'))
+                  }}
                 >
                   <Cog size={12} strokeWidth={2.2} />
                 </RailButton>
@@ -537,6 +593,16 @@ export default function HomePage() {
                       {media && <MediaTile media={media} tint={albumTint} />}
                       {showTime && <TimeTile />}
                       {showTaskCard && <TaskTile tasks={tasks} accent={accent} />}
+                      {showToday && (
+                        <TodayTile
+                          feeds={feeds}
+                          calendarOn={Boolean(settings.calendarOn)}
+                          onSetUp={() => {
+                            setSettingsSection('extras')
+                            setView('settings')
+                          }}
+                        />
+                      )}
                       {settings.showFocus && (
                         <FocusTile timer={timer} tasks={settings.showTasks ? tasks : undefined} minutes={settings.focusMinutes ?? 25} />
                       )}
@@ -580,10 +646,31 @@ export default function HomePage() {
                         setCloseKey((k) => k + 1)
                       }}
                     />
+                  ) : view === 'download' && download ? (
+                    <DownloadView
+                      item={download}
+                      accent={accent}
+                      onDone={() => {
+                        setHoldOpen(false)
+                        setCloseKey((k) => k + 1)
+                      }}
+                    />
+                  ) : view === 'clipboard' ? (
+                    <ClipboardView items={clipboard.items} accent={accent} onCopy={clipboard.copy} onRemove={clipboard.remove} onClear={clipboard.clear} />
+                  ) : view === 'controls' ? (
+                    <ControlsPane accent={accent} onWidth={setControlsSize} />
                   ) : view === 'files' ? (
                     <FileStrip accent={accent} dragging={dragging} onCount={setShelfCount} />
                   ) : view === 'settings' ? (
-                    <SettingsPanel settings={settings} onChange={setSettings} aiLimits={aiLimits} desktimeInstalled={screenTime.installed} />
+                    <SettingsPanel
+                      key={settingsSection ?? 'settings'}
+                      settings={settings}
+                      onChange={setSettings}
+                      aiLimits={aiLimits}
+                      desktimeInstalled={screenTime.installed}
+                      initialSection={settingsSection}
+                      feedErrors={{ weather: feeds.weatherError, calendar: feeds.calendarError }}
+                    />
                   ) : (
                     <DeskView
                       avatar={settings.avatar}
@@ -612,6 +699,7 @@ export default function HomePage() {
                   avatar={showCompanion ? settings.avatar : null}
                   photo={photo}
                   right={collapsedRight}
+                  feeds={feeds}
                   screenMs={screenTime.ms}
                   limits={companionLimits}
                   privacy={privacy}

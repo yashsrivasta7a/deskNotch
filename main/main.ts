@@ -1,5 +1,5 @@
 import path from 'path'
-import { app, BrowserWindow, ipcMain, screen } from 'electron'
+import { app, BrowserWindow, globalShortcut, ipcMain, screen } from 'electron'
 import serve from 'electron-serve'
 import { startSmtc, stopSmtc } from './smtc'
 import { registerIpc } from './ipc'
@@ -12,10 +12,11 @@ import { applyContentProtection } from './ipc/system'
 import { startUpdater } from './updater'
 import { checkAndApplyFullscreenState, isTucked, stopFullscreenWatch } from './fullscreen'
 import { loadNative } from './native'
-import { flushStore } from './store'
+import { flushStore, readStore } from './store'
 import { startTimer, stopTimer } from './timer'
 import { startReminders, stopReminders } from './reminders'
 import { stopBatteryIpc } from './ipc/battery'
+import { startFeatures, stopFeatures } from './features'
 
 const isProd = process.env.NODE_ENV === 'production'
 
@@ -70,7 +71,6 @@ const createNotchWindow = (bounds: Rect) => {
   window.webContents.on('will-navigate', (event, url) => {
     if (!url.startsWith('app://') && !url.startsWith('http://localhost')) event.preventDefault()
   })
-
   // A notch made later (a display plugged in) honours Hide in screenshots too.
   applyContentProtection()
 
@@ -181,6 +181,7 @@ app.whenReady().then(async () => {
   registerIpc()
   startTimer()
   startReminders()
+  startFeatures((readStore().settings ?? {}) as Record<string, unknown>)
   startUpdater()
   startSmtc()
   startScreenshotWatch()
@@ -197,6 +198,8 @@ const stopAll = () => {
   stopTimer()
   stopReminders()
   stopBatteryIpc()
+  stopFeatures()
+  globalShortcut.unregisterAll()
 }
 
 app.on('before-quit', stopAll)
