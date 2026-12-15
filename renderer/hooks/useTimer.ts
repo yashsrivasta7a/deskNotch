@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 
 export interface Timer {
   remaining: number
@@ -13,75 +13,74 @@ export interface Timer {
   reset: () => void
 }
 
+/** Mirrors TimerState in main/timer.ts. */
+interface TimerState {
+  deadline: number | null
+  remainingMs: number
+  durationMs: number
+  finished: boolean
+}
+
+const IDLE: TimerState = { deadline: null, remainingMs: 0, durationMs: 0, finished: false }
+
+/**
+ * The focus timer. The main process keeps it (main/timer.ts), so every notch
+ * shows the same session and it survives a restart; this only draws it, once
+ * a second, on the second, instead of 30 times a second.
+ */
 export function useTimer(): Timer {
-  const [remainingMs, setRemainingMs] = useState(0)
-  const [durationMs, setDurationMs] = useState(0)
-  const [isRunning, setIsRunning] = useState(false)
-  const [finished, setFinished] = useState(false)
-  const deadlineRef = useRef<number | null>(null)
+  const [state, setState] = useState<TimerState>(IDLE)
+  const [now, setNow] = useState(() => Date.now())
 
   useEffect(() => {
-    if (!isRunning) return
+    window.bridge
+      ?.invoke<TimerState>('timer:get')
+      .then((s) => s && setState(s))
+      .catch(() => {})
+    return window.bridge?.on<TimerState>('timer:state', (s) => {
+      setState(s)
+      setNow(Date.now())
+    })
+  }, [])
+
+  // Redraw as each second of the countdown turns over, and stop when it is not running.
+  useEffect(() => {
+    if (state.deadline === null) return
+    let id: ReturnType<typeof setTimeout>
     const tick = () => {
-      if (deadlineRef.current === null) return
-      const left = Math.max(0, deadlineRef.current - Date.now())
-      setRemainingMs(left)
-      if (left <= 0) {
-        setIsRunning(false)
-        setFinished(true)
-        deadlineRef.current = null
-      }
+      const t = Date.now()
+      setNow(t)
+      const left = (state.deadline as number) - t
+      if (left <= 0) return
+      id = setTimeout(tick, (left % 1000) + 15)
     }
-
     tick()
-    const id = setInterval(tick, 33)
-    return () => clearInterval(id)
-  }, [isRunning])
+    return () => clearTimeout(id)
+  }, [state.deadline])
 
-  const start = (seconds: number) => {
-    if (seconds <= 0) return
-    deadlineRef.current = Date.now() + seconds * 1000
-    setRemainingMs(seconds * 1000)
-    setDurationMs(seconds * 1000)
-    setFinished(false)
-    setIsRunning(true)
-  }
-
-  const add = (seconds: number) => {
-    const base = deadlineRef.current ?? Date.now()
-    deadlineRef.current = base + seconds * 1000
-    setDurationMs((total) => total + seconds * 1000)
-    setRemainingMs(Math.max(0, deadlineRef.current - Date.now()))
-    setFinished(false)
-    setIsRunning(true)
-  }
-
-  const stop = () => {
-    if (deadlineRef.current !== null) {
-      const left = Math.max(0, deadlineRef.current - Date.now())
-      setRemainingMs(left)
-      deadlineRef.current = null
-    }
-    setIsRunning(false)
-  }
-
-  const reset = () => {
-    deadlineRef.current = null
-    setIsRunning(false)
-    setFinished(false)
-    setRemainingMs(0)
-    setDurationMs(0)
-  }
+  const remainingMs = state.deadline !== null ? Math.max(0, state.deadline - now) : state.remainingMs
+  const call = (channel: string, seconds?: number) =>
+    void window.bridge
+      ?.invoke<TimerState>(channel, seconds)
+      .then((s) => {
+        if (!s) return
+        setState(s)
+        setNow(Date.now())
+      })
+      .catch(() => {})
 
   return {
     remaining: Math.ceil(remainingMs / 1000),
     remainingMs,
-    durationMs,
-    isRunning,
-    finished,
-    start,
-    add,
-    stop,
-    reset,
+    durationMs: state.durationMs,
+    // Still running for the last instant before main says it finished.
+    isRunning: state.deadline !== null,
+    finished: state.finished,
+    start: (seconds) => {
+      if (seconds > 0) call('timer:start', seconds)
+    },
+    add: (seconds) => call('timer:add', seconds),
+    stop: () => call('timer:stop'),
+    reset: () => call('timer:reset'),
   }
 }

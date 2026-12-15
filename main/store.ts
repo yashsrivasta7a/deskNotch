@@ -27,9 +27,11 @@ export interface StoreShape {
   /** Whether the user let deskNotch read Claude Code's and Codex's logins to
    *  fetch plan limits (ipc/limits.ts). null: not asked yet. */
   aiConsent: boolean | null
+  /** The focus timer (timer.ts): a deadline that survives a restart. */
+  timer: unknown
 }
 
-const defaults: StoreShape = { todos: [], settings: {}, photo: null, shelf: [], pins: [], focusLog: [], reminders: [], aiConsent: null }
+const defaults: StoreShape = { todos: [], settings: {}, photo: null, shelf: [], pins: [], focusLog: [], reminders: [], aiConsent: null, timer: null }
 
 /** A first launch starts with a short list that shows what the card does, instead of an empty one. */
 const welcomeTasks = () =>
@@ -42,30 +44,65 @@ const welcomeTasks = () =>
 let cache: StoreShape | null = null
 
 const file = () => path.join(app.getPath('userData'), 'desknotch-store.json')
+const backup = () => `${file()}.bak`
+
+const parse = (at: string): StoreShape => ({ ...defaults, ...JSON.parse(fs.readFileSync(at, 'utf8')) })
 
 export const readStore = (): StoreShape => {
   if (cache) return cache
 
   let loaded: StoreShape
   try {
-    loaded = { ...defaults, ...JSON.parse(fs.readFileSync(file(), 'utf8')) }
+    loaded = parse(file())
   } catch (error) {
-    // Missing or corrupt: start clean rather than failing to launch. Only a
-    // missing file is a first launch; a corrupt one has no business re-seeding.
-    loaded = { ...defaults, ...((error as NodeJS.ErrnoException).code === 'ENOENT' ? { todos: welcomeTasks() } : {}) }
+    const missing = (error as NodeJS.ErrnoException).code === 'ENOENT'
+    try {
+      // Corrupt (a crash mid-write, a full disk): the last good copy, if there is one.
+      loaded = parse(backup())
+      console.warn('[store] main file unreadable, restored from backup')
+    } catch {
+      // Nothing to restore: start clean rather than failing to launch. Only a
+      // missing file is a first launch; a corrupt one has no business re-seeding.
+      loaded = { ...defaults, ...(missing ? { todos: welcomeTasks() } : {}) }
+    }
   }
 
   cache = loaded
   return loaded
 }
 
-/** Writes are synchronous — the file is tiny, and losing a task to a
- *  half-finished write is worse than the few milliseconds. */
-export const writeStore = (data: StoreShape) => {
-  cache = data
+let pending: ReturnType<typeof setTimeout> | undefined
+/** A burst of saves (typing a task, dragging a slider) is one write. */
+const DEBOUNCE_MS = 400
+
+/** Writes to a temporary file and renames it over the real one, so a crash
+ *  mid-write leaves the old file whole instead of half a file. The previous
+ *  version is kept as a backup. */
+const flush = () => {
+  clearTimeout(pending)
+  pending = undefined
+  if (!cache) return
+  const target = file()
+  const temp = `${target}.tmp`
   try {
-    fs.writeFileSync(file(), JSON.stringify(data, null, 2), 'utf8')
+    fs.writeFileSync(temp, JSON.stringify(cache), 'utf8')
+    try {
+      fs.copyFileSync(target, backup())
+    } catch {}
+    fs.renameSync(temp, target)
   } catch (error) {
     console.error('[store] write failed:', error)
   }
+}
+
+/** Updates the store at once in memory; the disk follows a moment later. */
+export const writeStore = (data: StoreShape) => {
+  cache = data
+  clearTimeout(pending)
+  pending = setTimeout(flush, DEBOUNCE_MS)
+}
+
+/** Writes anything still waiting. Called on quit. */
+export const flushStore = () => {
+  if (pending) flush()
 }
