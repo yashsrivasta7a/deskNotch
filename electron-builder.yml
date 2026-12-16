@@ -9,6 +9,12 @@ files:
     filter:
       - package.json
       - app
+      # Source maps are for debugging the build, not for users: ~1 MB less.
+      - "!app/**/*.map"
+# koffi (main/native.ts) loads a .node binary, which cannot run from inside the asar archive.
+asarUnpack:
+  - node_modules/koffi/**
+  - node_modules/@koromix/**
 # Updates: `latest.yml` is published beside the installer and the installed
 # app reads it (main/updater.ts). Keep appId unchanged, or an update installs
 # as a second app.

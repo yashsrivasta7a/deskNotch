@@ -6,6 +6,7 @@
  */
 import { ipcMain, shell } from 'electron'
 import { execFile, spawn } from 'child_process'
+import { UTF8 } from '../powershell'
 import fs from 'fs'
 
 export interface TopApp {
@@ -16,8 +17,30 @@ export interface TopApp {
 
 const USER_ASSIST = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\UserAssist\\{CEBFF5CD-ACE2-4F4F-9178-9926F41749EA}\\Count'
 
-/** Not apps anyone would open from here: the shell, the lock screen, ourselves. */
+/** Not apps anyone would open from here: the shell, the lock screen, ourselves,
+ *  and ids still behind a folder id we do not map (shortcuts). */
 const SKIP = /^(UEME_|\{)|com\.devezio\.desknotch|Microsoft\.LockApp|Microsoft\.Windows\.(Explorer|Shell|StartMenu)|DevToolsApp|explorer\.exe$/i
+
+/**
+ * Windows writes an exe under a known folder with that folder's id in front:
+ * "{6D809377-…}\\Zoom\\bin\\Zoom.exe" is in Program Files. These are the
+ * folders apps live in; the others (Start menu and taskbar shortcuts) are left
+ * out, since the same app also shows under its exe.
+ */
+const KNOWN_FOLDERS: Record<string, string | undefined> = {
+  '{6D809377-6AF0-444B-8957-A3773F02200E}': process.env.ProgramW6432 ?? process.env.ProgramFiles,
+  '{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}': process.env['ProgramFiles(x86)'],
+  '{905E63B6-C1BF-494E-B29C-65B732D3D21A}': process.env.ProgramFiles,
+  '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}': process.env.SystemRoot && `${process.env.SystemRoot}\\System32`,
+  '{F38BF404-1D43-42F2-9305-67DE0B28FC23}': process.env.SystemRoot,
+}
+
+/** The id with a known folder's id swapped for its path. */
+const resolveFolder = (id: string) => {
+  const match = id.match(/^(\{[0-9A-F-]{36}\})(\\.*)$/i)
+  const folder = match && KNOWN_FOLDERS[match[1].toUpperCase()]
+  return folder ? folder + match[2] : id
+}
 
 const rot13 = (s: string) => s.replace(/[a-z]/gi, (c) => String.fromCharCode(((c <= 'Z' ? 65 : 97) + ((c.charCodeAt(0) - (c <= 'Z' ? 65 : 97) + 13) % 26))))
 
@@ -32,7 +55,7 @@ const usage = () =>
         if (!match) continue
         const data = Buffer.from(match[2], 'hex')
         if (data.length < 16) continue
-        const id = rot13(match[1])
+        const id = resolveFolder(rot13(match[1]))
         const focus = data.readUInt32LE(12)
         if (focus > 60_000 && !SKIP.test(id)) rows.push({ id, focus })
       }
@@ -91,7 +114,7 @@ $out = foreach ($id in $ids) {
 const describe = (ids: string[]) =>
   new Promise<TopApp[]>((resolve) => {
     const script = DESCRIBE.replace('__IDS__', Buffer.from(JSON.stringify(ids)).toString('base64'))
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, maxBuffer: 16 << 20 }, (error, stdout) => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', UTF8 + script], { windowsHide: true, maxBuffer: 16 << 20 }, (error, stdout) => {
       if (error || !stdout.trim()) return resolve([])
       try {
         const rows = JSON.parse(stdout)
@@ -114,7 +137,7 @@ const HIDDEN = new Set(['electron', 'desknotch', 'nvidia overlay'])
 const isWindowsPart = (path: string) => /^[a-z]:\\windows\\/i.test(path)
 const runningApps = () =>
   new Promise<{ exe: string; name: string; icon: string | null }[]>((resolve) => {
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', RUNNING], { windowsHide: true }, async (error, stdout) => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', UTF8 + RUNNING], { windowsHide: true }, async (error, stdout) => {
       if (error || !stdout.trim()) return resolve([])
       try {
         const rows = [JSON.parse(stdout)].flat() as { ProcessName: string; Path: string }[]
@@ -165,7 +188,7 @@ const allApps = () =>
   installed && Date.now() - installed.at < FRESH
     ? Promise.resolve(installed.apps)
     : new Promise<{ id: string; name: string }[]>((resolve) => {
-        execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', LIST_ALL], { windowsHide: true, maxBuffer: 8 << 20 }, (error, stdout) => {
+        execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', UTF8 + LIST_ALL], { windowsHide: true, maxBuffer: 8 << 20 }, (error, stdout) => {
           try {
             const rows = error ? [] : JSON.parse(stdout)
             const apps = (Array.isArray(rows) ? rows : [rows])

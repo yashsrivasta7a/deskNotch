@@ -1,5 +1,5 @@
 import path from 'path'
-import { app, BrowserWindow, ipcMain, screen } from 'electron'
+import { app, BrowserWindow, globalShortcut, ipcMain, screen } from 'electron'
 import serve from 'electron-serve'
 import { startSmtc, stopSmtc } from './smtc'
 import { registerIpc } from './ipc'
@@ -11,6 +11,12 @@ import { setupNotchWindows } from './display'
 import { applyContentProtection } from './ipc/system'
 import { startUpdater } from './updater'
 import { checkAndApplyFullscreenState, isTucked, stopFullscreenWatch } from './fullscreen'
+import { loadNative } from './native'
+import { flushStore, readStore } from './store'
+import { startTimer, stopTimer } from './timer'
+import { startReminders, stopReminders } from './reminders'
+import { stopBatteryIpc } from './ipc/battery'
+import { startFeatures, stopFeatures } from './features'
 
 const isProd = process.env.NODE_ENV === 'production'
 
@@ -58,6 +64,13 @@ const createNotchWindow = (bounds: Rect) => {
   window.setVisibleOnAllWorkspaces(true)
 
   window.setIgnoreMouseEvents(true, { forward: true })
+
+  // The notch is the app's own page and nothing else: links open in the
+  // browser (files:/app: handlers), never inside the strip.
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  window.webContents.on('will-navigate', (event, url) => {
+    if (!url.startsWith('app://') && !url.startsWith('http://localhost')) event.preventDefault()
+  })
   // A notch made later (a display plugged in) honours Hide in screenshots too.
   applyContentProtection()
 
@@ -87,10 +100,16 @@ const createNotchWindow = (bounds: Rect) => {
     // Where the pointer is, relative to the strip, whenever it moves: the
     // notch decides whether a pointer that left it has really gone. DOM events
     // cannot tell it, since the window stops taking the mouse past the edge.
-    const at = `${x - windowBounds.x},${y - windowBounds.y}`
-    if (at !== lastCursor) {
-      lastCursor = at
-      window.webContents.send('notch:cursor', { x: x - windowBounds.x, y: y - windowBounds.y })
+    // Only while open: a closed notch has no use for it, and sending it on
+    // every mouse move cost a renderer wake-up 16 times a second.
+    if (isOpen) {
+      const at = `${x - windowBounds.x},${y - windowBounds.y}`
+      if (at !== lastCursor) {
+        lastCursor = at
+        window.webContents.send('notch:cursor', { x: x - windowBounds.x, y: y - windowBounds.y })
+      }
+    } else {
+      lastCursor = ''
     }
 
     if (inside === interactive) return
@@ -122,7 +141,7 @@ const createNotchWindow = (bounds: Rect) => {
   return window
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   if (process.platform === 'win32') {
     app.setAppUserModelId('com.devezio.desknotch')
   }
@@ -157,7 +176,12 @@ app.whenReady().then(() => {
 
   // Handlers first, so a window created later (another display, or 'All')
   // finds them ready.
+  // Direct Win32 calls (koffi); without them the PowerShell paths still work.
+  await loadNative()
   registerIpc()
+  startTimer()
+  startReminders()
+  startFeatures((readStore().settings ?? {}) as Record<string, unknown>)
   startUpdater()
   startSmtc()
   startScreenshotWatch()
@@ -166,7 +190,26 @@ app.whenReady().then(() => {
   setTimeout(checkAndApplyFullscreenState, 2000)
 })
 
+let stopped = false
+const stopAll = () => {
+  if (stopped) return
+  stopped = true
+  flushStore()
+  stopTimer()
+  stopReminders()
+  stopBatteryIpc()
+  stopFeatures()
+  globalShortcut.unregisterAll()
+}
+
+app.on('before-quit', stopAll)
+
+// Windows shutting down or signing out does not quit the app the usual way, so
+// before-quit never comes: save what the last moment's debounce still holds.
+app.on('browser-window-created', (_event, window) => window.on('session-end', flushStore))
+
 app.on('window-all-closed', () => {
+  stopAll()
   stopSmtc()
   stopMediaIpc()
   stopPrivacyIpc()

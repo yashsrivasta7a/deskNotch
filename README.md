@@ -28,6 +28,10 @@ DeskNotch sits at the top centre of your screen as a slim bar. Hover it, and it 
 - **Glance**: up to four cards: your companion, now playing with controls, your next tasks, and AI usage, plus a **Right now** card whenever an app is on your mic or camera or the battery has something to say; flip it over for CPU, GPU and memory usage as three rings.
 - **Desk**: a focus timer beside your whole task list.
 - **Shelf**: drop files anywhere on the notch to park them, with thumbnails; drag them back out one at a time, or all at once.
+- **Clipboard**: the last 5 things you copied, text or pictures: click one to copy it again, drag a picture into any app. Kept in memory only.
+- **Controls**: volume and mute, which speakers or headphones play, microphone mute, and screen brightness on laptops.
+- **Today card**: the weather for your city and your next calendar event (from any iCal address), also as a reading on the closed notch.
+- **Now playing**: a seek bar to move through the track, and a switch between players when more than one is open.
 
 ### A companion with a job
 - **One mode at a time**: Timer, Reminder, Clock or Screen time (needs ScreenWise), each with its own look and body language.
@@ -37,7 +41,9 @@ DeskNotch sits at the top centre of your screen as a slim bar. Hover it, and it 
 
 ### Moments that come to you
 - **Screenshot catcher**: take a screenshot and the notch opens on it: drag it into any app, keep it on the Shelf, rename it, open it, or discard it.
-- **Focus complete**: when a session ends, the notch opens and your companion tells you.
+- **Download catcher**: a file finishes in Downloads and the notch opens on it: drag it where it goes, open it, show it in its folder, or keep it on the Shelf.
+- **Focus complete**: when a session ends, the notch opens and your companion tells you. The timer keeps running across restarts and is the same on every display.
+- **Keyboard shortcut**: Alt+Shift+N opens or closes the notch (change it in Settings, Extras).
 
 ### Your apps, your way
 - **Apps bar**: Windows' own most-used apps, or your favourites, one tap to open. Four in view, the rest a scroll away.
@@ -83,7 +89,7 @@ Keep `appId` in `electron-builder.yml` unchanged, or an update installs as a sec
 
 ## Privacy
 
-Everything stays on your PC. Media, microphone and camera state, Wi-Fi, Bluetooth, screenshots and app usage are read from Windows locally and never leave it. AI usage is read with the logins Claude Code and Codex already keep on your machine, and those tokens are sent only to their own providers (Anthropic and OpenAI).
+Everything stays on your PC. Media, microphone and camera state, Wi-Fi, Bluetooth, screenshots and app usage are read from Windows locally and never leave it. AI usage is read with the logins Claude Code and Codex already keep on your machine, and those tokens are sent only to their own providers (Anthropic and OpenAI). Weather and the calendar are off until you set them up: then the city you type goes to Open-Meteo, and the calendar is downloaded from the address you paste. Clipboard history stays in memory and is gone when the app quits.
 
 ## Known limits (beta)
 

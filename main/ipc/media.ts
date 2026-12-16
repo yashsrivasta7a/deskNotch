@@ -23,35 +23,70 @@ public class W {
 `
 
 /**
- * One PowerShell kept alive for key presses: starting a fresh one costs a
+ * One PowerShell kept alive for media commands: starting a fresh one costs a
  * third of a second, which is the difference between a button and a lag.
- * It reads a key code per line and taps that key.
+ *
+ * It reads one command per line:
+ * - `key|<vk>`: taps a media key, which every player honours.
+ * - `ctl|<app id>|<play-pause|next|previous|seek>|<seconds>`: controls that
+ *   one player through Windows' media sessions (WinRT), so the notch can
+ *   drive the player it shows even when another one has the media keys, and
+ *   seek. If that player is gone, or WinRT cannot be reached, it falls back
+ *   to the media key.
  */
-let keyServer: ChildProcess | null = null
+let mediaServer: ChildProcess | null = null
 
-const pressKey = (code: number) => {
-  if (!keyServer || keyServer.exitCode !== null) {
-    keyServer = spawn(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        `${USER32}
+const SERVER = `${USER32}
+$mgr = $null
+try {
+  Add-Type -AssemblyName System.Runtime.WindowsRuntime
+  $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation\`1' })[0]
+  function Await($op, [Type]$type) { $task = $asTask.MakeGenericMethod($type).Invoke($null, @($op)); if ($task.Wait(4000)) { $task.Result } else { $null } }
+  $null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType = WindowsRuntime]
+  $mgr = Await ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
+} catch { $mgr = $null }
+function Tap([byte]$vk) { [W]::keybd_event($vk, 0, 0, [UIntPtr]::Zero); [W]::keybd_event($vk, 0, 2, [UIntPtr]::Zero) }
 while (($line = [Console]::In.ReadLine()) -ne $null) {
-  $vk = [byte]$line
-  [W]::keybd_event($vk, 0, 0, [UIntPtr]::Zero)
-  [W]::keybd_event($vk, 0, 2, [UIntPtr]::Zero)
-}`,
-      ],
-      { windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] },
-    )
-    keyServer.on('exit', () => {
-      keyServer = null
+  $p = $line.Split('|')
+  if ($p[0] -eq 'key') { Tap ([byte]$p[1]); continue }
+  if ($p[0] -ne 'ctl') { continue }
+  $done = $false
+  try {
+    if ($mgr) {
+      $s = $mgr.GetSessions() | Where-Object { $_.SourceAppUserModelId -eq $p[1] } | Select-Object -First 1
+      if ($s) {
+        switch ($p[2]) {
+          'play-pause' { $done = Await ($s.TryTogglePlayPauseAsync()) ([bool]) }
+          'next' { $done = Await ($s.TrySkipNextAsync()) ([bool]) }
+          'previous' { $done = Await ($s.TrySkipPreviousAsync()) ([bool]) }
+          'seek' { $null = Await ($s.TryChangePlaybackPositionAsync([long]([double]$p[3] * 10000000))) ([bool]); $done = $true }
+        }
+      }
+    }
+  } catch { $done = $false }
+  if (-not $done) {
+    switch ($p[2]) { 'play-pause' { Tap 0xB3 } 'next' { Tap 0xB0 } 'previous' { Tap 0xB1 } }
+  }
+}`
+
+const command = (line: string) => {
+  if (process.platform !== 'win32') return
+  if (!mediaServer || mediaServer.exitCode !== null) {
+    mediaServer = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', SERVER], {
+      windowsHide: true,
+      stdio: ['pipe', 'ignore', 'ignore'],
+    })
+    mediaServer.on('exit', () => {
+      mediaServer = null
     })
   }
-  keyServer.stdin?.write(`${code}\n`)
+  mediaServer.stdin?.write(`${line}\n`)
 }
+
+const pressKey = (code: number) => command(`key|${code}`)
+
+/** App ids come from Windows' media sessions; only these characters ever appear in them. */
+const validId = (id: unknown): id is string => typeof id === 'string' && /^[\w.!\-]+$/.test(id) && id.length < 260
 
 /** Brings the first visible window of an exe forward, maximised. Best effort:
  *  Windows may refuse to hand focus to another process, in which case the
@@ -70,8 +105,19 @@ export function registerMediaIpc() {
     if (key in MEDIA_KEYS) pressKey(MEDIA_KEYS[key])
   })
 
+  // The player the notch shows, by its app id: falls back to the media key in the server.
+  ipcMain.handle('media:control', (_event, sourceAppId: unknown, action: unknown, seconds?: unknown) => {
+    if (!validId(sourceAppId)) return
+    if (action === 'seek') {
+      const at = Number(seconds)
+      if (Number.isFinite(at) && at >= 0) command(`ctl|${sourceAppId}|seek|${at.toFixed(3)}`)
+      return
+    }
+    if (action === 'play-pause' || action === 'next' || action === 'previous') command(`ctl|${sourceAppId}|${action}|0`)
+  })
+
   ipcMain.handle('media:focus', async (_event, sourceAppId: string) => {
-    if (typeof sourceAppId !== 'string' || !/^[\w.!-]+$/.test(sourceAppId)) return
+    if (!validId(sourceAppId)) return
     if (sourceAppId.includes('!')) {
       // A Store app (Spotify from the Store, say): the shell activates it by its AUMID.
       spawn('explorer.exe', [`shell:AppsFolder\\${sourceAppId}`], { detached: true, stdio: 'ignore' }).unref()
@@ -82,6 +128,6 @@ export function registerMediaIpc() {
 }
 
 export function stopMediaIpc() {
-  keyServer?.kill()
-  keyServer = null
+  mediaServer?.kill()
+  mediaServer = null
 }

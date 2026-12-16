@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { BotAvatar, type BotAvatarType } from 'bot-avatars'
-import { Bot, ChevronDown, Heart, ImagePlus, LayoutGrid, PanelsTopLeft, Settings as Cog } from 'lucide-react'
+import { Bot, ChevronDown, Heart, ImagePlus, LayoutGrid, PanelsTopLeft, Settings as Cog, Sparkles } from 'lucide-react'
 import { usePhoto } from '../../hooks/usePhoto'
 import type { ProviderLimits } from '../../hooks/useAiLimits'
 import { limitChoices, visibleLimits } from './AiOrbs'
@@ -33,6 +33,8 @@ export interface Settings {
   showAiUsage: boolean
   /** The Right now card: apps on the mic or camera, and the battery, while there are any. */
   showStatus: boolean
+  /** The Today card: the weather and the next calendar event. */
+  showToday?: boolean
   ambientVideo: boolean
   startOnBoot: boolean
   notchStyle: NotchStyle
@@ -40,12 +42,27 @@ export interface Settings {
   notchAlign?: NotchAlign
   /** Where the dock of views and controls sits around the notch. */
   dockSide: DockSide
-  /** Views taken off the dock ('glance', 'desk', 'files'); Settings and the lock always stay. */
+  /** Views taken off the dock ('glance', 'desk', 'files', 'clipboard', 'controls'); Settings and the lock always stay. */
   hiddenViews: string[]
   /** What the closed notch shows on its right; 'screen' needs ScreenWise installed. */
-  collapsedRight: 'time' | 'ai' | 'screen'
+  collapsedRight: 'time' | 'ai' | 'screen' | 'weather' | 'event'
   /** Open the notch on each new screenshot. */
   catchScreenshots: boolean
+  /** Open the notch on each finished download. */
+  catchDownloads?: boolean
+  /** A keyboard shortcut that opens and closes the notch. */
+  shortcutOn?: boolean
+  /** As Electron writes it: "Alt+Shift+N". */
+  shortcut?: string
+  /** Keep the last 5 things copied, in memory only. */
+  clipboardHistory?: boolean
+  /** The weather from Open-Meteo, for a city typed here. */
+  weatherOn?: boolean
+  weatherCity?: string
+  weatherUnit?: 'C' | 'F'
+  /** The next event, from a calendar's iCal (.ics) address. */
+  calendarOn?: boolean
+  calendarUrl?: string
   /** The apps bar under the notch: Windows' most used, your favourites, or none. */
   deskApps: DeskApps
   /** Favourite apps, by AppUserModelID, in the order they were added. */
@@ -91,6 +108,7 @@ export const DEFAULT_SETTINGS: Settings = {
   showFocus: false,
   showAiUsage: true,
   showStatus: false,
+  showToday: false,
   ambientVideo: true,
   startOnBoot: true,
   notchStyle: 'black',
@@ -99,6 +117,15 @@ export const DEFAULT_SETTINGS: Settings = {
   hiddenViews: [],
   collapsedRight: 'time',
   catchScreenshots: true,
+  catchDownloads: true,
+  shortcutOn: true,
+  shortcut: 'Alt+Shift+N',
+  clipboardHistory: true,
+  weatherOn: false,
+  weatherCity: '',
+  weatherUnit: 'C',
+  calendarOn: false,
+  calendarUrl: '',
   deskApps: 'most',
   favoriteApps: [],
   appsOn: ['files'],
@@ -120,11 +147,13 @@ export const DEFAULT_SETTINGS: Settings = {
 /** The bots on offer: a short, varied few rather than all eighteen. */
 const BOTS: BotAvatarType[] = ['ghost', 'cat', 'blob', 'clover', 'droid', 'alien', 'cloud']
 
-/** The three views, by the ids the notch uses. */
+/** The views, by the ids the notch uses. */
 const VIEWS = [
   { id: 'glance', label: 'Home' },
   { id: 'desk', label: 'Focus & tasks' },
   { id: 'files', label: 'Files' },
+  { id: 'clipboard', label: 'Clipboard' },
+  { id: 'controls', label: 'Controls' },
 ] as const
 
 const halt = (event: React.SyntheticEvent) => event.stopPropagation()
@@ -293,6 +322,84 @@ const AppPicker: React.FC<{ apps: string[]; onChange: (apps: string[]) => void }
   )
 }
 
+/** A line of text, saved when it loses focus or on Enter, so typing does not
+ *  set anything off key by key. */
+const TextField: React.FC<{ value: string; placeholder: string; label: string; onCommit: (value: string) => void }> = ({ value, placeholder, label, onCommit }) => {
+  const [draft, setDraft] = useState(value)
+  useEffect(() => setDraft(value), [value])
+  return (
+    <input
+      value={draft}
+      aria-label={label}
+      placeholder={placeholder}
+      spellCheck={false}
+      onClick={halt}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={() => draft.trim() !== value && onCommit(draft.trim())}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') event.currentTarget.blur()
+        if (event.key === 'Escape') {
+          setDraft(value)
+          setTimeout(() => (event.target as HTMLInputElement).blur())
+        }
+      }}
+      className="h-[26px] w-full min-w-0 rounded-[8px] border border-white/10 bg-white/[0.07] px-2 text-[11.5px] text-white outline-none placeholder:text-white/30 focus:border-white/30"
+    />
+  )
+}
+
+/** A key, from KeyboardEvent.code, as Electron's accelerators name it; null for keys a shortcut cannot use. */
+const acceleratorKey = (code: string) => {
+  if (/^Key[A-Z]$/.test(code)) return code.slice(3)
+  if (/^Digit[0-9]$/.test(code)) return code.slice(5)
+  if (/^F([1-9]|1[0-9]|2[0-4])$/.test(code)) return code
+  if (code === 'Space') return 'Space'
+  return null
+}
+
+/** The shortcut, shown as keys; click it, then press the new keys. Esc keeps the old one. */
+const ShortcutField: React.FC<{ value: string; onChange: (value: string) => void }> = ({ value, onChange }) => {
+  const [recording, setRecording] = useState(false)
+  useEffect(() => {
+    if (!recording) return
+    const down = (event: KeyboardEvent) => {
+      event.preventDefault()
+      event.stopPropagation()
+      if (event.key === 'Escape') return setRecording(false)
+      // By code, not key, so an Arabic (or any) keyboard layout records the same keys.
+      const key = acceleratorKey(event.code)
+      const mods = [event.ctrlKey && 'Ctrl', event.altKey && 'Alt', event.shiftKey && 'Shift', event.metaKey && 'Super'].filter(Boolean) as string[]
+      if (!key || !mods.length) return
+      onChange([...mods, key].join('+'))
+      setRecording(false)
+    }
+    window.addEventListener('keydown', down, true)
+    return () => window.removeEventListener('keydown', down, true)
+  }, [recording])
+
+  return (
+    <button
+      type="button"
+      onClick={(event) => {
+        halt(event)
+        setRecording((r) => !r)
+      }}
+      className={`flex h-[24px] shrink-0 items-center gap-1 rounded-full px-2.5 text-[11px] font-medium transition-colors ${
+        recording ? 'bg-white text-black' : 'bg-white/[0.08] text-white/80 hover:bg-white/[0.14] hover:text-white'
+      }`}
+    >
+      {recording
+        ? 'Press keys…'
+        : value.split('+').map((part, i) => (
+            <React.Fragment key={part}>
+              {i > 0 && <span className="text-white/30">+</span>}
+              <span>{part}</span>
+            </React.Fragment>
+          ))}
+    </button>
+  )
+}
+
 /** Rows grouped on one card, hairlines between them, the way iOS groups settings. */
 const Group: React.FC<{ children: React.ReactNode; note?: string }> = ({ children, note }) => (
   <div className="mb-3">
@@ -326,15 +433,21 @@ const More: React.FC<{ label: string; children: React.ReactNode }> = ({ label, c
 // ── Sections ────────────────────────────────────────────────────────────────
 
 /** The blocks of settings; a sidebar section shows one or more of them. */
-type PartId = 'glance' | 'companion' | 'closed' | 'apps' | 'tabs' | 'look' | 'general'
-type SectionId = 'notch' | 'companion' | 'layout' | 'general'
+type PartId = 'glance' | 'companion' | 'closed' | 'apps' | 'tabs' | 'look' | 'general' | 'keyboard' | 'today' | 'clipboard'
+type SectionId = 'notch' | 'companion' | 'layout' | 'extras' | 'general'
 
-/** Four sections, few enough to take in at once. A block marked `more` stays
+/** Five sections, few enough to take in at once. A block marked `more` stays
  *  folded until opened, so the page opens on what most people change. */
 const SECTIONS: { id: SectionId; label: string; icon: React.ReactNode; parts: { id: PartId; title: string; more?: boolean }[] }[] = [
   { id: 'notch', label: 'Home', icon: <LayoutGrid size={13} strokeWidth={2} />, parts: [{ id: 'glance', title: 'Cards' }, { id: 'closed', title: 'Closed notch' }] },
   { id: 'companion', label: 'Companion', icon: <Bot size={13} strokeWidth={2} />, parts: [{ id: 'companion', title: '' }] },
   { id: 'layout', label: 'Look', icon: <PanelsTopLeft size={13} strokeWidth={2} />, parts: [{ id: 'look', title: '' }, { id: 'tabs', title: 'Tabs', more: true }, { id: 'apps', title: 'Apps bar', more: true }] },
+  {
+    id: 'extras',
+    label: 'Extras',
+    icon: <Sparkles size={13} strokeWidth={2} />,
+    parts: [{ id: 'keyboard', title: 'Keyboard' }, { id: 'today', title: 'Weather & calendar' }, { id: 'clipboard', title: 'Clipboard' }],
+  },
   { id: 'general', label: 'General', icon: <Cog size={13} strokeWidth={2} />, parts: [{ id: 'general', title: '' }] },
 ]
 
@@ -345,6 +458,10 @@ interface SettingsPanelProps {
   aiLimits: ProviderLimits[] | null
   /** ScreenWise is installed, so the screen-time reading can be picked. */
   desktimeInstalled: boolean
+  /** Opens on this section (the Today card's "Open settings"). */
+  initialSection?: 'notch' | 'companion' | 'layout' | 'extras' | 'general'
+  /** Why the weather or calendar did not load, to say so under them. */
+  feedErrors?: { weather: string | null; calendar: string | null }
 }
 
 /** The updater's state, as main/updater.ts reports it. */
@@ -415,10 +532,16 @@ export interface DisplayInfo {
  * left, one section at a time on the right as grouped rows, and every row
  * saying in plain words what it changes.
  */
-export const SettingsPanel: React.FC<SettingsPanelProps> = ({ settings, onChange, aiLimits, desktimeInstalled }) => {
+export const SettingsPanel: React.FC<SettingsPanelProps> = ({ settings, onChange, aiLimits, desktimeInstalled, initialSection, feedErrors }) => {
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) => onChange({ ...settings, [key]: value })
   const { photo, pick } = usePhoto()
-  const [section, setSection] = useState<SectionId>('notch')
+  const [section, setSection] = useState<SectionId>(initialSection ?? 'notch')
+  // Whether Windows gave us the shortcut's keys, or another app has them.
+  const [shortcutOwned, setShortcutOwned] = useState<string | null | undefined>(undefined)
+  useEffect(() => {
+    const id = setTimeout(() => void window.bridge?.invoke<string | null>('shortcut:status').then(setShortcutOwned), 300)
+    return () => clearTimeout(id)
+  }, [settings.shortcutOn, settings.shortcut])
   const [displays, setDisplays] = React.useState<DisplayInfo[]>([])
   // The Store build starts with Windows through Windows' own Startup page.
   const [store, setStore] = useState(false)
@@ -451,8 +574,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ settings, onChange
   const count = cardCount(settings, aiCards)
   /** Whether switching this on still fits the glance. */
   const fits = (key: keyof Settings) => cardCount({ ...settings, [key]: true }, aiCards) <= MAX_CARDS
-  const card = (key: 'showMusic' | 'showTasks' | 'showAvatar' | 'showAiUsage' | 'showStatus', label: string) => (
-    <Switch label={label} on={settings[key]} disabled={!settings[key] && !fits(key)} onChange={(v) => set(key, v)} />
+  const card = (key: 'showMusic' | 'showTasks' | 'showAvatar' | 'showAiUsage' | 'showStatus' | 'showToday', label: string) => (
+    <Switch label={label} on={Boolean(settings[key])} disabled={!settings[key] && !fits(key)} onChange={(v) => set(key, v)} />
   )
   const hiddenViews = settings.hiddenViews ?? []
   // Against a screen edge (notch left or right) that side has no room for the dock or apps bar.
@@ -476,6 +599,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ settings, onChange
           </Row>
           <Row title="Status" detail="Mic, camera, battery and PC usage">
             {card('showStatus', 'Status')}
+          </Row>
+          <Row title="Today" detail="Weather and your next event">
+            {card('showToday', 'Today')}
           </Row>
           <Row
             title="AI usage"
@@ -571,8 +697,10 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ settings, onChange
               id="right"
               options={[
                 { id: 'time', label: 'Time' },
-                { id: 'ai', label: 'AI usage' },
-                { id: 'screen', label: 'Screen time' },
+                { id: 'ai', label: 'AI' },
+                { id: 'screen', label: 'Screen' },
+                { id: 'weather', label: 'Weather' },
+                { id: 'event', label: 'Event' },
               ] as const}
               // Picked earlier, then ScreenWise was uninstalled: the clock stands in.
               value={settings.collapsedRight === 'screen' && !desktimeInstalled ? 'time' : (settings.collapsedRight ?? 'time')}
@@ -597,6 +725,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ settings, onChange
           )}
           <Row title="Open on screenshot">
             <Switch label="Catch screenshots" on={settings.catchScreenshots ?? true} onChange={(v) => set('catchScreenshots', v)} />
+          </Row>
+          <Row title="Open on download" detail="When a file finishes in Downloads">
+            <Switch label="Catch downloads" on={settings.catchDownloads ?? true} onChange={(v) => set('catchDownloads', v)} />
           </Row>
         </Group>
       </>
@@ -700,6 +831,74 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ settings, onChange
           </Row>
         </Group>
       </>
+    ),
+    keyboard: (
+      <Group
+        note={
+          (settings.shortcutOn ?? true) && shortcutOwned === null
+            ? 'Another app is using these keys. Pick other keys.'
+            : 'Opens the notch and keeps it open, or closes it.'
+        }
+      >
+        <Row title="Shortcut">
+          <div className="flex items-center gap-2.5">
+            {(settings.shortcutOn ?? true) && <ShortcutField value={settings.shortcut || 'Alt+Shift+N'} onChange={(v) => set('shortcut', v)} />}
+            <Switch label="Keyboard shortcut" on={settings.shortcutOn ?? true} onChange={(v) => set('shortcutOn', v)} />
+          </div>
+        </Row>
+      </Group>
+    ),
+    today: (
+      <>
+        <Group note={settings.weatherOn && feedErrors?.weather ? `Weather: ${feedErrors.weather}` : 'Weather from Open-Meteo. Only the city name is sent.'}>
+          <Row
+            title="Weather"
+            below={
+              settings.weatherOn ? (
+                <div className="flex items-center gap-2">
+                  <TextField label="City" placeholder="City, e.g. Cairo" value={settings.weatherCity ?? ''} onCommit={(v) => set('weatherCity', v)} />
+                  <Segmented
+                    id="unit"
+                    options={[
+                      { id: 'C', label: '°C' },
+                      { id: 'F', label: '°F' },
+                    ] as const}
+                    value={settings.weatherUnit ?? 'C'}
+                    onChange={(v) => set('weatherUnit', v)}
+                  />
+                </div>
+              ) : undefined
+            }
+          >
+            <Switch label="Weather" on={settings.weatherOn ?? false} onChange={(v) => set('weatherOn', v)} />
+          </Row>
+        </Group>
+        <Group
+          note={
+            settings.calendarOn && feedErrors?.calendar
+              ? `Calendar: ${feedErrors.calendar}`
+              : "Paste your calendar's private iCal address. In Google Calendar: Settings, your calendar, Secret address in iCal format."
+          }
+        >
+          <Row
+            title="Next event"
+            below={
+              settings.calendarOn ? (
+                <TextField label="Calendar address" placeholder="https://…/basic.ics" value={settings.calendarUrl ?? ''} onCommit={(v) => set('calendarUrl', v)} />
+              ) : undefined
+            }
+          >
+            <Switch label="Next event" on={settings.calendarOn ?? false} onChange={(v) => set('calendarOn', v)} />
+          </Row>
+        </Group>
+      </>
+    ),
+    clipboard: (
+      <Group note="Kept only while the app runs. Skips what password managers mark as private.">
+        <Row title="Clipboard history" detail="The last 5 things you copy">
+          <Switch label="Clipboard history" on={settings.clipboardHistory ?? true} onChange={(v) => set('clipboardHistory', v)} />
+        </Row>
+      </Group>
     ),
     look: (
       <>
